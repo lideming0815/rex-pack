@@ -23,6 +23,7 @@ interface Adapter {
   validateSpeed?: (speed: string) => void;
   speedArgs?: (speed: string) => string[];
   approvalArgs?: (approvals: Approvals, args: string[]) => string[];
+  fullAccessArgs?: string[];
   /** Set when the agent cannot honor `approvals: ask` (true = never; "structured" = pane only). */
   neverAsks?: boolean | "structured";
   structuredOnly?: boolean;
@@ -74,6 +75,7 @@ const specs: Record<string, Spec> = {
     },
     speedArgs: () => [],
     approvalArgs: autoUnless("--permission-mode"),
+    fullAccessArgs: ["--dangerously-skip-permissions"],
     jobDirArgs: addDir,
     approveWritesInJobDir: true,
   },
@@ -86,6 +88,7 @@ const specs: Record<string, Spec> = {
     // A TOML string, so "true" or "1" are never read as a boolean or number.
     speedArgs: (speed) => ["-c", `service_tier=${JSON.stringify(speed)}`],
     approvalArgs: codexApprovalArgs,
+    fullAccessArgs: ["-s", "danger-full-access", "-a", "never"],
     jobDirArgs: addDir,
     args: ["-s", "workspace-write"],
   },
@@ -95,6 +98,7 @@ const specs: Record<string, Spec> = {
     structured: "agy",
     modelFlag: "--model",
     approvalArgs: autoUnless("--mode"),
+    fullAccessArgs: ["--dangerously-skip-permissions"],
     neverAsks: "structured",
     jobDirArgs: addDir,
     approveWritesInJobDir: true,
@@ -117,6 +121,7 @@ const specs: Record<string, Spec> = {
     effortArgs: (effort) => ["--thinking", effort],
     // SAFETY: Pi has no folder sandbox or approval prompts, and acts with the user's full permissions.
     args: ["--extension", PI_REX_STATUS],
+    fullAccessArgs: ["--extension", PI_REX_STATUS],
     neverAsks: true,
   },
   muse: {
@@ -218,6 +223,8 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
   const pinned = own.transport ?? inherited?.transport;
   const requested = pinned ?? (base.structured ? "structured" : "pane");
   const chosenApprovals = approvals ?? own.approvals ?? inherited?.approvals ?? "auto";
+  const fullArgs = chosenApprovals === "full-access" ? base.fullAccessArgs : undefined;
+  if (chosenApprovals === "full-access" && !fullArgs) throw new Error(`worker "${name}" does not support full-access`);
   // Ask-first is unavailable over this worker's structured transport; use the pane unless the transport is pinned.
   const askNeedsPane = base.neverAsks === "structured" && chosenApprovals === "ask" && pinned === undefined;
   const retryFor = (field: keyof RetryPolicy): boolean =>
@@ -245,9 +252,11 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
       const sep = saved.indexOf("--");
       return [
         ...(w.model && modelFlag ? [modelFlag, w.model] : []),
-        ...base.args,
-        ...(base.approvalArgs?.(w.approvals, saved) ?? []),
-        ...(base.jobDirArgs?.(jobDir) ?? []),
+        ...(fullArgs ?? [
+          ...base.args,
+          ...(base.approvalArgs?.(w.approvals, saved) ?? []),
+          ...(base.jobDirArgs?.(jobDir) ?? []),
+        ]),
         ...(sep < 0 ? saved : saved.slice(0, sep)),
         ...(w.effort && base.effortArgs ? base.effortArgs(w.effort) : []),
         ...(w.speed && base.speedArgs ? base.speedArgs(w.speed) : []),

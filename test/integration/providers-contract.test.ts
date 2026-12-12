@@ -1278,6 +1278,49 @@ test("muse: a steer after the turn ended is refused with SteerRefused", opts, as
 // thread. The override names only that dotted key, and a reply that still reports network access fails closed.
 const networkOff = { "sandbox_workspace_write.network_access": false };
 const resumeSpec = { resume: { nativeSessionId: "fixture-thread", sourceTurn: 1 } };
+
+test("full-access: saved variants, pane flags, explicit overrides and unsupported workers", () => {
+  for (const use of ["codex", "claude", "agy", "pi"]) {
+    const config = { workers: { personal: { use, transport: "pane", approvals: "full-access" } } } as const;
+    const args = resolveWorker("personal", config).args("/report");
+    if (use === "codex") assert.deepEqual(args, ["-s", "danger-full-access", "-a", "never"]);
+    else if (use !== "pi") assert.deepEqual(args, ["--dangerously-skip-permissions"]);
+    assert.equal(resolveWorker("personal", config, undefined, undefined, "auto").approvals, "auto");
+    assert.equal(resolveWorker(use, {}).approvals, "auto");
+  }
+  for (const use of ["grok", "muse", "opencode"]) {
+    assert.throws(() => resolveWorker(use, {}, undefined, undefined, "full-access"), /full-access/);
+  }
+});
+
+test("full-access: Claude SDK launches bypass mode with broad local and loaded permissions", opts, async (t) => {
+  const worker = harness(t, "claude", { ...FAKES.claude.turn, approvals: "full-access" });
+  const policy = { permissions: { additionalDirectories: [worker.dirs.root] } };
+  writeFileSync(join(worker.dirs.root, "claude-config", "settings.json"), JSON.stringify(policy));
+  worker.installed.claude?.setScript({ settings: { effective: policy, sources: [] } });
+  assert.equal((await worker.session.open()).effective.permissionMode, "bypassPermissions");
+  const args = worker.installed.claude?.launches()[0]?.args ?? [];
+  assert.ok(args.includes("--allow-dangerously-skip-permissions"));
+  assert.match(args.join(" "), /--permission-mode[= ]bypassPermissions\b/);
+});
+
+test("full-access: agy uses the native ACP switch without requiring auto mode", opts, async (t) => {
+  const folder = dirs(t, "agy");
+  const args = [process.execPath, FAKE_ACP, "agy-no-auto-mode", folder.report, "agy", folder.jobDir];
+  const command = script(join(folder.root, "agy"), [
+    '[ "$*" = "acp --dangerously-skip-permissions" ] || exit 64',
+    `exec ${args.map(quote).join(" ")}`,
+  ]);
+  const spec = { command, jobDir: folder.jobDir };
+  const worker = harness(t, "agy", { name: "full", prompts: [], approvals: "full-access", spec });
+  await worker.session.open();
+});
+
+test("full-access: Codex rejects a sandboxed thread instead of claiming unrestricted access", opts, async (t) => {
+  const worker = harness(t, "codex", { ...FAKES.codex.turn, approvals: "full-access" });
+  await assert.rejects(worker.session.open(), { class: "provider", message: /danger-full-access/ });
+});
+
 const wireFrames = (h: Harness) =>
   readFileSync(join(h.dirs.root, "wire.jsonl"), "utf8")
     .trim()
@@ -1288,6 +1331,21 @@ for (const [method, spec] of [
   ["thread/start", {}],
   ["thread/resume", resumeSpec],
 ] as const) {
+  test(`full-access: Codex ${method} and subsequent turns stay unrestricted`, opts, async (t) => {
+    const sandbox = { type: "dangerFullAccess" };
+    const codex = { thread: { sandbox, approvalPolicy: "never" } };
+    const scenario: Scenario = { ...FAKES.codex.turn, approvals: "full-access", codex, spec };
+    const worker = harness(t, "codex", scenario);
+    await worker.session.open();
+    await run(worker, scenario);
+    const frames = wireFrames(worker);
+    const thread = frames.find((frame) => frame.method === method)?.params;
+    assert.equal(thread?.approvalPolicy, "never");
+    assert.equal(thread?.sandbox, "danger-full-access");
+    assert.equal(thread?.config, undefined);
+    assert.deepEqual(frames.find((frame) => frame.method === "turn/start")?.params?.sandboxPolicy, sandbox);
+  });
+
   test(`codex: ${method} turns off inherited network access with a dotted config override`, opts, async (t) => {
     const scenario: Scenario = { name: "immediate", prompts: ["fixture"], codex: { inheritNetworkAccess: true }, spec };
     const h = harness(t, "codex", scenario);

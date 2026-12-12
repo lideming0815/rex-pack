@@ -204,7 +204,15 @@ More detail: [how it works](docs/how-it-works.md) and
   <img src="docs/approvals.gif" alt="A worker's routine commands are approved by the agent's own reviewer. An escalated command appears as an approval box in the worker's pane, and the user types y." width="100%">
 </p>
 
-- **Auto by default, never bypass.** Workers run in their agent's own automatic mode: Claude's
+- **Full access (owner-stack fork, opt-in).** Use `--approvals full-access` on a local `launch` or `run`, or `rex-pack config set WORKER.approvals full-access` for a saved worker.
+  This gives the worker your account's file, command and network access, including access to other projects and rex-pack state.
+  Use only with trusted tasks, code and workers.
+  Codex uses `danger-full-access` and `never`, Claude uses `bypassPermissions`, agy uses `--dangerously-skip-permissions`, and Pi already runs unrestricted.
+  Unsupported workers fail rather than fall back.
+  This does not grant folder or hook trust, change credentials or override managed policy.
+  MCP can use locally configured workers but cannot request this mode directly or set it via the config tool.
+  Revert with `rex-pack config unset WORKER.approvals` for future launches.
+- **Auto by default.** Workers run in their agent's own automatic mode: Claude's
   auto mode, Codex's automatic reviewer inside its sandbox, Muse's reviewer, agy's auto mode. You
   aren't asked to approve routine steps. Anything the agent's reviewer escalates comes to you in
   the worker's pane: type `y` or `n` (or `s` for this session / `a` always when a request offers

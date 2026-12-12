@@ -105,7 +105,10 @@ const HELP_DOC: HelpDoc = {
       label: "Exit codes",
       text: "wait/run: 0 done · 10 blocked · 11 failed · 12 waiting (rate limit) · 13 stalled · 124 running",
     },
-    { label: "Approvals", text: "Automatic review where supported; pass --approvals ask to prompt a person." },
+    {
+      label: "Approvals",
+      text: "--approvals auto (default), ask (human), or full-access (unrestricted trusted worker).",
+    },
     {
       label: "Retries",
       text: "Auto-resumes interrupted claude/codex hosts (3x/5m); --no-retry-after-interruption disables.",
@@ -232,7 +235,7 @@ function launchOptions(v: Parsed<typeof LAUNCH>["values"]): ops.LaunchOptions {
   const task = v.task ?? (v["task-file"] ? readFileSync(v["task-file"], "utf8") : undefined);
   if (!task) throw new Error("launch needs -t TASK or -f TASK_FILE");
   const approvals = Approvals.optional().safeParse(v.approvals);
-  if (!approvals.success) throw new Error("--approvals must be auto or ask");
+  if (!approvals.success) throw new Error(`--approvals must be ${Approvals.options.join(", ")}`);
   const usageLimits = v["retry-usage-limits"];
   const afterInterruption = v["retry-after-interruption"];
   const retry = {

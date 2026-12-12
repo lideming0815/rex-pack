@@ -540,6 +540,16 @@ test("cancel writes the stop record and closes the pane; the job ends cancelled"
   assert.equal((await s.call("cancel", { job: "missing-id" })).isError, true);
 });
 
+test("full-access: MCP cannot opt a worker in through config or a launch override", async (t) => {
+  const client = await world(t).connect();
+  const change = { action: "set", key: "codex.approvals", value: "full-access" };
+  assert.equal((await client.call("config", change)).isError, true);
+  assert.deepEqual((await client.ok("config")).config, {});
+  const launch = await client.call("launch", { worker: "codex", task: "fixture", approvals: "full-access" });
+  assert.equal(launch.isError, true);
+  assert.match(textOf(launch), /approvals/);
+});
+
 test("config get, set, and unset; credential args masked in both forms but kept on disk; bad input refused", async (t) => {
   const w = world(t);
   const path = join(w.config, "config.json");

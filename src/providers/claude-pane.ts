@@ -33,12 +33,15 @@ function claudePaneProbe(command: string, args: string[], env: NodeJS.ProcessEnv
   return probe.status === 0 ? null : signIn("auth_status_failed", "Claude auth status failed.");
 }
 
-/** Add rex-pack's own fast mode setting. Only call this after the user's args passed the --settings check. */
-function withClaudeSpeed(args: string[], speed: string | undefined): string[] {
-  if (!speed) return args;
-  if (speed !== "fast") throw new Error("Claude speed must be fast (Claude offers fast mode only)");
+function withClaudeSettings(args: string[], speed: string | undefined): string[] {
   const separator = args.indexOf("--");
-  const options = ["--settings", JSON.stringify({ fastMode: true })];
+  const full = args.slice(0, separator < 0 ? args.length : separator).includes("--dangerously-skip-permissions");
+  if (!speed && !full) return args;
+  if (speed && speed !== "fast") throw new Error("Claude speed must be fast (Claude offers fast mode only)");
+  const options = [
+    "--settings",
+    JSON.stringify({ ...(speed && { fastMode: true }), ...(full && { sandbox: { enabled: false } }) }),
+  ];
   return separator < 0 ? [...args, ...options] : [...args.slice(0, separator), ...options, ...args.slice(separator)];
 }
 
@@ -86,6 +89,6 @@ if (import.meta.main) {
     process.exitCode = 1;
   } else {
     if (!process.execve) throw new Error("Claude pane launch requires execve");
-    process.execve("/usr/bin/env", ["env", "--", command, ...withClaudeSpeed(args, speed || undefined)], env);
+    process.execve("/usr/bin/env", ["env", "--", command, ...withClaudeSettings(args, speed || undefined)], env);
   }
 }

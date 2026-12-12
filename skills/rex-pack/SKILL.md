@@ -98,6 +98,12 @@ what could not be read, never guess.
 - In pane mode there is no provider-side check. rex-pack maps the CLI flag (`-c
   service_tier="..."` for Codex, `--settings '{"fastMode":true}'` for Claude) and records
   `requested_speed`.
+- This fork supports `full-access` for Codex, Claude, agy and Pi.
+  Inherit the saved worker setting unless the user explicitly requests an override.
+  Only with that authorization use `--approvals full-access` on a local launch or run, or `config set WORKER.approvals full-access` for a persistent choice.
+  This can expose all user files, network access and other jobs, including host state.
+  Never use it to retry a blocked job on your own; folder and hook trust remain separate.
+  MCP can inherit the local setting but cannot select or save full access.
 - Workers use their agent's automatic approval mode by default where supported. Set
   `approvals: ask` for a worker with `$RP config set WORKER.approvals ask`, or pass
   `--approvals ask` on `launch` or `run`, to ask a person first. A launch flag takes

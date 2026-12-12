@@ -94,7 +94,7 @@ const launchShape = (base: string) => ({
   model: str,
   effort: str,
   speed: str,
-  approvals: Approvals.optional().describe("auto (default): the agent's automatic reviewer; ask: a person decides"),
+  approvals: Approvals.exclude(["full-access"]).optional().describe("auto: automatic reviewer; ask: a person decides"),
   label: str,
   trust: flag.describe("Confirm the worker's folder-trust dialog for dir"),
   trust_hooks: flag,
@@ -440,6 +440,8 @@ const TOOLS: readonly ToolDef[] = [
         if (action === "unset" && v.value !== undefined) issue("unset takes no value", "value");
       }),
     run: (v, c) => {
+      if (v.action === "set" && v.key?.endsWith(".approvals") && v.value === "full-access")
+        throw new Error("Enable full-access locally with the rex-pack CLI, not over MCP");
       if (v.action === "set" && /\.args$/.test(v.key ?? "") && !validArgsValue(v.value ?? ""))
         throw new Error("args must be a valid JSON array of strings");
       const kv = { ...optional("key", v.key), ...optional("value", v.value) };

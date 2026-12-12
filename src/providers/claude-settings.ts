@@ -129,7 +129,7 @@ function overlapsHost(pattern: string, state: string, host: string): boolean {
 }
 
 function checkClaudeWritableSettings(
-  spec: Pick<HostSpec, "stateDir" | "hostDir" | "workdir">,
+  spec: Pick<HostSpec, "stateDir" | "hostDir" | "workdir" | "approvals">,
   home: string,
   files: readonly SettingsFile[],
 ): Failure | null {
@@ -148,6 +148,7 @@ function checkClaudeWritableSettings(
         message: `Could not inspect Claude writable roots in ${file.path}.`,
       };
     }
+    if (spec.approvals === "full-access") continue;
     const permissions = record(settings.permissions);
     const filesystem = record(record(settings.sandbox).filesystem);
     const writable = (key: string, path: string): Failure => ({

@@ -11,8 +11,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   muse: "Muse",
 };
 
-/** Whether a worker's tool approvals are granted by policy ("auto") or asked of the caller first ("ask"). */
-export const Approvals = z.enum(["auto", "ask"]);
+export const Approvals = z.enum(["auto", "ask", "full-access"]);
 export type Approvals = z.infer<typeof Approvals>;
 
 const FailureClass = z.enum([

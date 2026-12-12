@@ -188,7 +188,11 @@ export const PROVIDERS = {
         rmSync(workdir, { recursive: true, force: true });
       }
     },
-    createSession: (spec, hooks) => new AcpSession(spec, hooks, agyAcp),
+    createSession: (spec, hooks) => {
+      if (spec.approvals !== "full-access") return new AcpSession(spec, hooks, agyAcp);
+      const { approvalModes, ...agent } = agyAcp;
+      return new AcpSession(spec, hooks, { ...agent, args: [...agent.args, "--dangerously-skip-permissions"] });
+    },
   },
   grok: {
     label: PROVIDER_LABELS.grok,

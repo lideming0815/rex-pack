@@ -148,7 +148,9 @@ export class ClaudeSession implements P.ProviderSession {
   private async launch(sdkQuery: ClaudeQuery, sdkEffort: (typeof EFFORTS)[number] | undefined) {
     const { workdir, jobDir, command, configDirEnv, model, resume } = this.spec;
     const env = claudeEnvironment(configDirEnv);
-    const permissionMode: Sdk.PermissionMode = this.spec.approvals === "ask" ? "default" : "auto";
+    const permissionMode = ({ ask: "default", auto: "auto", "full-access": "bypassPermissions" } as const)[
+      this.spec.approvals
+    ];
     const settingSources: NonNullable<Sdk.Options["settingSources"]> = ["user", "project", "local"];
     const effort = sdkEffort ? { effort: sdkEffort } : {};
     const fastMode = this.fast ? { fastMode: true } : {};
@@ -162,6 +164,10 @@ export class ClaudeSession implements P.ProviderSession {
     const runModel = pinnedModel ?? model;
     if (this.closed) throw new Error("Claude session closed during launch.");
     const options: Sdk.Options = { ...shared, cwd: workdir, pathToClaudeCodeExecutable: command, env, ...effort };
+    if (permissionMode === "bypassPermissions") {
+      options.allowDangerouslySkipPermissions = true;
+      options.sandbox = { enabled: false };
+    }
     Object.assign(options, resume ? { resume: resume.nativeSessionId } : { sessionId });
     Object.assign(options, runModel !== null ? { model: runModel } : {}, this.fast ? { settings: fastMode } : {});
     Object.assign(options, { abortController: this.abort, includePartialMessages: true, canUseTool: this.canUseTool });

@@ -4,6 +4,7 @@ import type { HostSpec } from "../protocol/host.ts";
 import type * as Session from "../protocol/session.ts";
 import { Failure, STEER_DEADLINE_MS, SteerRefused, sanitizeToolOptionalFields } from "../protocol/session.ts";
 import { UNSAFE_NAME_RE } from "../ui/format.ts";
+import { codexPolicy } from "./codex-policy.ts";
 import { type ApprovalMethod, isApprovalMethod, mcpElicitation, planRequest } from "./codex-requests.ts";
 import { classifyCodexError } from "./errors.ts";
 import { RpcError, type RpcId, RpcTransportError } from "./jsonrpc.ts";
@@ -173,7 +174,7 @@ class CodexSession implements Session.ProviderSession {
     }
   }
   private async startThread(accountFingerprint: string | null): Promise<Thread> {
-    const approvalsReviewer = this.spec.approvals === "ask" ? "user" : "auto_review";
+    const policy = codexPolicy(this.spec);
     const resume = this.spec.resume;
     const expected = resume?.expectedAccountFingerprint ?? null;
     const vague = "Codex did not report enough account detail to confirm the resumed thread's account.";
@@ -184,9 +185,7 @@ class CodexSession implements Session.ProviderSession {
     const target = resume ? { threadId: resume.nativeSessionId } : {};
     const model = this.spec.model === null ? {} : { model: this.spec.model };
     const tier = this.requestedSpeed !== null ? { serviceTier: this.requestedSpeed } : {};
-    const config = { "sandbox_workspace_write.network_access": false };
-    const policy = { approvalPolicy: "on-request", approvalsReviewer, sandbox: "workspace-write", config };
-    const params = { ...target, cwd: this.spec.workdir, ...model, ...policy, ...tier };
+    const params = { ...target, cwd: this.spec.workdir, ...model, ...policy.thread, ...tier };
     const started = await this.call(z.unknown(), method, params);
     const thread = checked(threadSchema, started, method, LABEL);
     if (resume && thread.thread.id !== resume.nativeSessionId)
@@ -195,12 +194,8 @@ class CodexSession implements Session.ProviderSession {
     if (expectedModel !== null && thread.model !== expectedModel)
       throw resumeMismatch(`Codex now runs model ${thread.model}, not ${expectedModel} as the resumed thread did.`);
     if (resume) this.resumedHistory = resumeHistorySchema.safeParse(started).data;
-    const { approvalPolicy, sandbox } = thread;
-    const workspaceWrite = sandbox.type === "workspaceWrite" && sandbox.networkAccess === false;
-    if (approvalPolicy !== "on-request" || thread.approvalsReviewer !== approvalsReviewer || !workspaceWrite) {
-      const policy = `on-request approval with reviewer ${approvalsReviewer} and workspace-write sandboxing`;
-      throw fail("provider", `Codex did not enable ${policy}.`);
-    }
+    const mismatch = policy.mismatch(thread);
+    if (mismatch) throw fail("provider", `Codex did not enable ${mismatch}.`);
     // Settings notifications can arrive in the same chunk as the thread/start response.
     const early = this.startupTiers.get(thread.thread.id);
     this.currentServiceTier = early !== undefined ? early : thread.serviceTier || null;
@@ -218,8 +213,7 @@ class CodexSession implements Session.ProviderSession {
       throw fail("model_unavailable", message, "speed_unavailable");
     }
     this.turnServiceTier = this.currentServiceTier;
-    const tmp = { excludeSlashTmp: false, excludeTmpdirEnvVar: false };
-    const sandboxPolicy = { type: "workspaceWrite", writableRoots: [this.spec.jobDir], networkAccess: false, ...tmp };
+    const { sandboxPolicy } = codexPolicy(this.spec);
     const effective = { ...(this.spec.effort === null ? {} : { effort: this.spec.effort }), sandboxPolicy };
     this.earlyFrames = [];
     // Codex stores clientUserMessageId on the user message, so history can show whether this input arrived.
