@@ -6,6 +6,7 @@ import type { Capabilities, Failure, ProviderSession, SessionEvent, SessionHooks
 import { sanitizeToolOptionalFields, type ToolKind, type ToolProgress, transportFailure } from "../protocol/session.ts";
 import { canonicalPath, inside } from "../sys/fs.ts";
 import { gitRepoRoot } from "../sys/process.ts";
+import { formQuestions, formSchema } from "./acp-questions.ts";
 import { classifyAcp } from "./errors.ts";
 import { type JsonRpc, RpcError, type RpcId, RpcTransportError } from "./jsonrpc.ts";
 import { RpcProcess } from "./rpc-process.ts";
@@ -19,6 +20,7 @@ export interface AcpAgent {
   signInHint?: string; // Appended to the sign-in failure's message.
   addJobDirectory?: true | { required: string };
   splitModelEffort?: boolean;
+  questionTool?: string; // The tool whose form elicitations are questions. Any other form is declined.
   approvalModes?: Partial<Record<Approvals, string>>;
   modeUnavailableHint?: string; // Appended when the approvals mode cannot be selected.
   disableProjectConfig?: boolean; // Suppress OpenCode project config (plugins, MCP servers) unless hooks are trusted.
@@ -194,6 +196,7 @@ export class AcpSession implements ProviderSession {
     this.spec = spec;
     this.hooks = hooks;
     this.agent = agent;
+    this.capabilities.questions = !!agent.questionTool;
   }
 
   private classify(error: unknown, fallback: Failure["class"] = "provider"): Failure {
@@ -204,7 +207,8 @@ export class AcpSession implements ProviderSession {
     if (this.proc || this.closing) throw new RpcTransportError("ACP session can only be opened once");
     const { rpc } = this.spawnAgent();
     const clientInfo = { name: "rex-pack", version: PACKAGE_VERSION };
-    const hello = { protocolVersion: 1, clientCapabilities: {}, clientInfo };
+    const clientCapabilities = this.agent.questionTool ? { elicitation: { form: {} } } : {};
+    const hello = { protocolVersion: 1, clientCapabilities, clientInfo };
     const response = await rpc.call("initialize", hello, authTimeoutMs);
     const init = checked(initialization, response, "initialize", "ACP");
     if (init.protocolVersion !== 1) throw new RpcTransportError(`Unsupported ACP version ${init.protocolVersion}`);
@@ -448,7 +452,25 @@ export class AcpSession implements ProviderSession {
     return logReportWrite(this.spec.jobDir, target);
   }
 
+  private async ask(method: string, value: unknown, requestId: RpcId, signal: AbortSignal): Promise<unknown> {
+    const form = formSchema.safeParse(value).data;
+    const turn = this.active;
+    if (!turn || turn.cancel.signal.aborted) return { action: "cancel" };
+    const asker = form && form.sessionId === this.sessionId && turn.tools.get(form.toolCallId)?.call.name;
+    if (!asker || asker !== this.agent.questionTool) return { action: "decline" };
+    const { questions, content } = formQuestions(form);
+    if (!questions.length) return { action: "decline" };
+    const ids = { method, nativeId: JSON.stringify(requestId), nativeTurnId: turn.id };
+    const draft = { ...ids, kind: "question", blocking: true, title: "The agent needs input", questions } as const;
+    const withdrawn = AbortSignal.any([signal, turn.cancel.signal]);
+    const decision = await this.hooks.request(draft, withdrawn);
+    if (withdrawn.aborted || this.active !== turn) return { action: "cancel" };
+    if (decision.kind === "answer") return { action: "accept", content: content(decision.answers) };
+    return { action: decision.kind === "deny" ? "decline" : "cancel" };
+  }
+
   private async request(method: string, value: unknown, requestId: RpcId, signal: AbortSignal): Promise<unknown> {
+    if (method === "elicitation/create" && this.agent.questionTool) return this.ask(method, value, requestId, signal);
     if (method !== "session/request_permission") throw new RpcError(-32601, "Method not supported by rex-pack");
     const parsed = permissionSchema.safeParse(value);
     if (!parsed.success) throw new RpcError(-32602, "Invalid ACP permission request");

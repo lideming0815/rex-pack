@@ -57,6 +57,7 @@ export const agyAcp: AcpAgent = {
   // redirects with no CLI flag to suppress them, so fail closed unless --trust-hooks was passed.
   hasProjectCode: hasAgyProjectConfig,
   reportWriteTools: ["write_file", "edit_file"],
+  questionTool: "ask_question",
   reportWriteTarget: (input) => (typeof input.Path === "string" ? input.Path : undefined),
 };
 

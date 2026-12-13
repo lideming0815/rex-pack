@@ -124,8 +124,10 @@ that Mac.
 A structured worker asks with its agent's own question tool, and the job reports `blocked` with the
 question and its options. `rex-pack answer` (or the MCP `answer` tool) replies and the same turn goes on.
 Codex can also ask in a message while it keeps working; the answer then joins the running turn as input,
-and the question is withdrawn if the turn ends first. Approvals and questions with a secret answer are
-still settled only in the worker pane, so an agent can't approve its own or another worker's commands.
+and the question is withdrawn if the turn ends first. agy asks with an ACP form; rex-pack accepts that
+form only from agy's own `ask_question` tool and declines any other, such as an MCP server's.
+Approvals and questions with a secret answer are still settled only in the worker pane, so an agent
+can't approve its own or another worker's commands.
 
 ### Archiving on pane close
 

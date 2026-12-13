@@ -68,6 +68,19 @@ function agyPermission(requestId: string, toolCall: object): void {
   });
 }
 
+/** The form agy 1.5.30 sends for its ask_question tool: each question, then a free-text twin of it. */
+function agyForm(requestId: string, toolCallId: string): void {
+  const choice = (names: string[]) => names.map((title, at) => ({ const: String(at + 1), title }));
+  const properties = {
+    q1: { type: "string", title: "Which file?", oneOf: choice(["A.md", "B.md"]) },
+    q1_other: { type: "string", title: "Other", description: "Optional free-form answer to: Which file?" },
+    q2: { type: "array", title: "Which checks?", items: { anyOf: choice(["Lint", "Types", "Tests"]) } },
+    q2_other: { type: "string", title: "Other", description: "Optional free-form answer to: Which checks?" },
+  };
+  const form = { mode: "form", message: "The agent has 2 questions.", requestedSchema: { type: "object", properties } };
+  send({ id: requestId, method: "elicitation/create", params: { sessionId, toolCallId, ...form } });
+}
+
 function agyToolUpdate(toolCall: object): void {
   send({ method: "session/update", params: { sessionId, update: toolCall } });
 }
@@ -156,7 +169,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   switch (method) {
     case "initialize":
       assert.equal(stage, "initialize");
-      assert.deepEqual(params.clientCapabilities, {});
+      assert.deepEqual(params.clientCapabilities, agy ? { elicitation: { form: {} } } : {});
       assert.equal(params.protocolVersion, 1);
       stage = opencode || agy ? "session/new" : "authenticate";
       send({ id, result: opencode || agy ? initializeResult : fixture.initialize });
@@ -289,6 +302,10 @@ for await (const line of createInterface({ input: process.stdin })) {
             status: "pending",
             rawInput: { CommandLine: "sleep 30" },
           });
+        } else if (mode === "agy-question") {
+          agyToolUpdate({ sessionUpdate: "tool_call", toolCallId: "call-ask", name: "ask_question", kind: "other" });
+          agyToolUpdate({ sessionUpdate: "tool_call", toolCallId: "call-mcp", name: "mcp_tool", kind: "other" });
+          agyForm("401", "call-ask");
         } else if (mode === "agy-permissions" && text === "permissions") {
           const write = {
             sessionUpdate: "tool_call",
@@ -580,6 +597,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         } else if (id === "301") {
           assert.deepEqual(result, { outcome: { outcome: "selected", optionId: "deny" } });
           agyToolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "call-negative", status: "failed" });
+          finish();
+        } else if (id === "401") {
+          chunk(JSON.stringify(result));
+          agyForm("402", "call-mcp");
+        } else if (id === "402") {
+          assert.deepEqual(result, { action: "decline" });
           finish();
         } else if (id === "201") {
           assert.equal(cancelling, true);

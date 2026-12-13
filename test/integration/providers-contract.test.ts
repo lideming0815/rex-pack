@@ -1574,6 +1574,38 @@ test(
   },
 );
 
+test("agy: its ask_question form is raised as a question; any other form is declined", opts, async (t) => {
+  const cases: Array<[Decision, unknown]> = [
+    [
+      { kind: "answer", answers: { q1: "B.md", q2: "Lint, Tests" } },
+      { action: "accept", content: { q1: "2", q2: ["1", "3"] } },
+    ],
+    [
+      { kind: "answer", answers: { q1: "Neither", q2: "Lint, then ask me" } },
+      { action: "accept", content: { q1_other: "Neither", q2_other: "Lint, then ask me" } },
+    ],
+    [{ kind: "deny" }, { action: "decline" }],
+  ];
+  for (const [decision, reply] of cases) {
+    const scenario: Scenario = { name: "agy-question", prompts: ["ask"], decide: async () => decision };
+    const h = harness(t, "agy", scenario);
+    await h.session.open();
+    const {
+      ends: [end],
+    } = await run(h, scenario);
+    assert.equal(end?.status, "completed", JSON.stringify(end));
+    assert.equal(h.drafts.length, 1, "the MCP tool's form never reaches a person or the CLI");
+    const [draft] = h.drafts;
+    assert.deepEqual([draft?.kind, draft?.blocking], ["question", true]);
+    assert.deepEqual(draft?.questions, [
+      { id: "q1", text: "Which file?", options: ["A.md", "B.md"], secret: false },
+      { id: "q2", text: "Which checks?", options: ["Lint", "Types", "Tests"], secret: false },
+    ]);
+    const said = h.events.find((e) => e.type === "message");
+    assert.deepEqual(JSON.parse(said?.type === "message" ? said.text : "null"), reply);
+  }
+});
+
 test("agy: missing additionalDirectories capability fails session open with an update/pane hint", opts, async (t) => {
   const h = harness(t, "agy", { name: "agy-no-add-dir", prompts: [] });
   await assert.rejects(h.session.open(), {
