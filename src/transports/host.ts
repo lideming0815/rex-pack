@@ -43,6 +43,7 @@ import { type ResumeDecision, recentAutoResumeCount, reserveAutoResume } from ".
 import { paneState } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { LockWaitEnded } from "../sys/locks.ts";
+import { acceptedFields } from "./host-channel.ts";
 import {
   type AcceptedEvent,
   chainState,
@@ -146,7 +147,7 @@ export class HostTransport extends HostProcess {
     const guard = { turn: job.turn, maxSeq: accepted.seq - 1, pendingCommandId: job.pending_command_id };
     const pending = job.pending_command_id === accepted.commandId ? null : job.pending_command_id;
     const detail = job.turn === null ? job.detail : null;
-    const fields = { ...rerun(accepted), pending_command_id: pending, detail, interruption_reason: null };
+    const fields = { ...acceptedFields(accepted), pending_command_id: pending, detail, interruption_reason: null };
     return ctx.store.updateIf(job.id, guard, { ...fields, held_for_inspection: false });
   }
 
@@ -154,8 +155,8 @@ export class HostTransport extends HostProcess {
   private continuation(job: Job): AcceptedEvent | undefined {
     if (job.turn === null || job.status === "cancelled") return;
     const events = this.events(job);
-    const { turn } = chainState(events, job.turn);
-    return turn > job.turn ? (events.find(isAccepted(turn)) as AcceptedEvent | undefined) : undefined;
+    const { turn, accepted } = chainState(events, job.turn);
+    return turn > job.turn ? accepted : undefined;
   }
 
   private reconcileAcceptance(ctx: Ctx, job: Job, latest = false): Job {
@@ -209,7 +210,7 @@ export class HostTransport extends HostProcess {
     const row = ctx.store.get(job.id);
     const stored = row.status === "cancelled" ? row : this.recordAcceptance(ctx, row, accepted);
     if (stored.turn === accepted.turn) return stored;
-    return { ...job, ...rerun(accepted), detail: null };
+    return { ...job, ...acceptedFields(accepted), detail: null };
   }
 
   /**
@@ -383,11 +384,8 @@ export class HostTransport extends HostProcess {
     const hostDir = this.directory(job);
     const owners = hostOwners(hostDir);
     const source = run.opts.sourceTurn;
-    const latest = (
-      source !== undefined
-        ? events.find(isAccepted(chainState(events, source).turn))
-        : events.findLast((e) => e.type === "turn.accepted")
-    ) as AcceptedEvent | undefined;
+    const latest =
+      source !== undefined ? chainState(events, source).accepted : events.findLast((e) => e.type === "turn.accepted");
     const epoch = this.observedEpoch(job, events);
     const dead = eventsForEpoch(events, epoch);
     const { since, paneClosed } = resumeSource(job, events, latest);
@@ -537,10 +535,3 @@ export class HostTransport extends HostProcess {
     return notResumed(row, "hold", reason);
   }
 }
-
-const cleared = { speed: null, speed_note: null, reset_at: null, wait_reason: null };
-/** The row fields a newly accepted turn resets: running again, with nothing left of the turn before. */
-const rerun = (a: AcceptedEvent) => {
-  const at = { turn: a.turn, command_id: a.commandId, event_seq: a.seq, sent_at: a.at };
-  return { status: "running" as const, ...at, finished_at: null, failure: null, ...cleared };
-};

@@ -138,8 +138,6 @@ export interface ViewState {
   turnStartedAtMs: number | null;
   actionCount: number;
   inProgress: Map<string, InProgressAction>;
-  /** Tools that only carry a question to the requester: the question card already shows them. */
-  askTools: Set<string>;
   completedIds: Set<string>;
   lastActionLabel: string | null;
   responding: boolean;
@@ -213,8 +211,7 @@ function actionPhrase(action: ActionBase, o: PhraseOpts): string {
 }
 
 export function createViewState(header: HeaderInfo): ViewState {
-  const sets = { askTools: new Set<string>(), completedIds: new Set<string>() };
-  const empty = { ...quiet(), ...sets, pendingRequests: new Map<string, PendingRequest>() };
+  const empty = { ...quiet(), completedIds: new Set<string>(), pendingRequests: new Map<string, PendingRequest>() };
   const clock = { hostStartedAtMs: null, turn: null, turnStartedAtMs: null, actionCount: 0, lastActionLabel: null };
   return { ...empty, ...clock, header: { ...header }, headerPrinted: false, phase: "starting", secretAsked: false };
 }
@@ -222,6 +219,7 @@ function afterBlank<T extends Extract<CommitItem, { leadingBlank?: true }>>(stat
   return state.afterNarration ? { ...item, leadingBlank: true } : item;
 }
 function reduceTool(state: ViewState, event: Extract<LogEvent, { type: "tool" }>): Reduced {
+  // A question's nativeId can be an RPC request ID. Only deduplicate terminal events by tool ID.
   if (state.completedIds.has(event.id)) return { state, commit: [] };
   const atMs = parseMs(event.at);
   const prev = state.inProgress.get(event.id);
@@ -238,11 +236,6 @@ function reduceTool(state: ViewState, event: Extract<LogEvent, { type: "tool" }>
   }
   const noMatches = event.noMatches === true;
   const failed = !noMatches && (event.status === "failed" || (event.exitCode !== undefined && event.exitCode !== 0));
-  // The question's card already showed what its tool did; a failure is always shown.
-  if (state.askTools.has(event.id) && !failed) {
-    const completedIds = new Set(state.completedIds).add(event.id);
-    return { state: { ...state, inProgress, completedIds, responding: false }, commit: [] };
-  }
   const durationMs = event.durationMs ?? (prev && atMs !== null ? Math.max(0, atMs - prev.startedAtMs) : undefined);
   const { exitCode } = event;
   const action = defined<FinishedAction>({ id: event.id, failed, kind, summary, paths, exitCode, durationMs });
@@ -278,14 +271,6 @@ function reduceResolved(state: ViewState, event: Extract<LogEvent, { type: "requ
 
 const TURN_LABELS = { pane: "typed here", retry: "retry", resume: "resume" } as const;
 
-/** The tool a question arrived through: the one its request names, else the only one running that says nothing. */
-function askToolFor(state: ViewState, request: PendingRequest): string | undefined {
-  if (state.inProgress.has(request.nativeId)) return request.nativeId;
-  const silent = [...state.inProgress.values()].filter((a) => (a.kind ?? "other") === "other" && !a.summary);
-  // ponytail: with two candidates nothing says which asked, so neither is hidden; a tool ID on the request would.
-  return silent.length === 1 ? silent[0]?.id : undefined;
-}
-
 export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSources = {}): Reduced {
   const blockedOr = (phase: ViewState["phase"]) => (anyBlocking(state.pendingRequests) ? "blocked" : phase);
   switch (event.type) {
@@ -305,8 +290,13 @@ export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSour
       return { state: { ...state, ...quiet(), headerPrinted: true, phase: "failed" }, commit };
     }
     case "turn.accepted": {
-      const sets = { askTools: new Set<string>(), completedIds: new Set<string>() };
-      const fresh = { ...quiet(), ...sets, actionCount: 0, lastActionLabel: null, secretAsked: false };
+      const fresh = {
+        ...quiet(),
+        completedIds: new Set<string>(),
+        actionCount: 0,
+        lastActionLabel: null,
+        secretAsked: false,
+      };
       const turn = { turn: event.turn, turnStartedAtMs: parseMs(event.at), waiting: undefined };
       const next: ViewState = { ...state, ...fresh, ...turn, phase: blockedOr("working") };
       const typed = event.by === "cli" || event.by === "pane" ? sources.turnInput?.(event.turn) : null;
@@ -333,13 +323,11 @@ export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSour
     case "request.opened": {
       const { request } = event;
       const pendingRequests = new Map(state.pendingRequests).set(request.id, request);
-      const asking = request.kind === "question" ? askToolFor(state, request) : undefined;
-      const askTools = asking ? new Set(state.askTools).add(asking) : state.askTools;
       const secretAsked = state.secretAsked || asksSecret(request);
       const blocks = request.blocking && request.kind !== "elicitation";
       const afterNarration = request.kind !== "elicitation" ? false : state.afterNarration;
       const phase = blocks ? "blocked" : state.phase;
-      return { state: { ...state, pendingRequests, askTools, secretAsked, phase, afterNarration }, commit: [] };
+      return { state: { ...state, pendingRequests, secretAsked, phase, afterNarration }, commit: [] };
     }
     case "request.resolved":
       return reduceResolved(state, event);

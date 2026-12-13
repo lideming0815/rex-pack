@@ -840,6 +840,18 @@ test("openAnswers: an answer under an ID a secret question carries is never logg
   assert.deepEqual(openAnswers({ questions: [open] }, undefined), {});
 });
 
+test("a repeated public ID cannot assign one answer to two different questions", () => {
+  const questions = [
+    { id: "q1", text: "Colour?", secret: false },
+    { id: "q1", text: "Size?", secret: false },
+    { id: "q2", text: "Quantity?", secret: false },
+  ];
+  const answers = { q1: "large", q2: "3" };
+  const request = { kind: "question", questions } as unknown as PendingRequest;
+  assert.deepEqual(answeredOf(request, answers), [{ question: "Quantity?", answer: "3" }]);
+  assert.deepEqual(openAnswers(request, answers), { q2: "3" });
+});
+
 test("briefTask: the task comes back out of a rendered brief; other text is its own task", () => {
   const job = { id: "codex-1", workdir: "/w", job_dir: "/j", branch: null, transport: "host" } as const;
   const task = "# Fix the parser\n\nIt drops the last line.\n\n## Report (required)\n\nmention the test";

@@ -354,6 +354,58 @@ test("view: a worker's state follows its log before any wait has caught the row 
   assert.equal(w.store.get("asks").status, "running", "the panel wrote to the job index");
 });
 
+test("view: an automatic retry starts a fresh clock and leaves the previous usage wait behind", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const resetAt = "2026-01-01T03:00:00.000Z";
+  const job = w.job("retrying", w.root, {
+    ...hostJob,
+    worker_session: session.sessionId,
+    status: "waiting",
+    wait_reason: "usage_limit",
+    reset_at: resetAt,
+    finished_at: null,
+  });
+  const waiting = {
+    type: "turn.waiting",
+    turn: 1,
+    rootTurn: 1,
+    reason: "usage_limit",
+    resetAt,
+    attempt: 1,
+    continuationId: "c2",
+    failure: { class: "usage_limit", code: "limit", message: "Limit reached", retryable: true },
+  };
+  const [accepted, started] = turnStart(2, "retry");
+  const at = "2026-01-01T03:01:00.000Z";
+  w.events(job.id, [
+    ...turnStart(1),
+    waiting,
+    { ...accepted, at, rootTurn: 1, sourceTurn: 1, continuationId: "c2" },
+    { ...started, at },
+  ]);
+  const shown = await w.view(["--session", session.sessionId, "--once"]);
+  assert.match(shown.stdout, /retrying +运行中 +已工作 .+第 2 轮/);
+  const current = new JobReader(w.state, w.home).observed(job);
+  assert.deepEqual([current.sent_at, current.reset_at, current.wait_reason], [at, null, null]);
+  assert.deepEqual(w.store.get(job.id), job);
+});
+
+test("view: a lost host or provider is an exit, while a regular turn failure is an error", async (t) => {
+  const w = world(t);
+  const { sessionId } = w.rex.addSession("owner");
+  for (const reason of ["provider_exited", "host_stopped", "machine_restarted", "failed"]) {
+    w.job(reason, w.root, { ...hostJob, worker_session: sessionId, status: "running", finished_at: null });
+    const ending = reason === "failed" ? { status: "failed" } : { status: "interrupted", interruptionReason: reason };
+    w.events(reason, [...turnStart(1), { type: "turn.ended", turn: 1, report: null, ...ending }]);
+  }
+  const { stdout } = await w.view(["--session", sessionId, "--once"]);
+  assert.match(stdout, /provider_exited +已退出/);
+  assert.match(stdout, /host_stopped +已退出/);
+  assert.match(stdout, /machine_restarted +已退出/);
+  assert.match(stdout, /failed +出错/);
+});
+
 test("view: a report is read from its own turn, and never quoted when the turn asked for a secret", async (t) => {
   const w = world(t);
   const session = w.rex.addSession("owner");
@@ -421,6 +473,37 @@ test("view: the transcript shows what an approval was for, and every tool a ques
   w.events("solo", [...turnStart(1), tool("ask", "started"), QUESTION, tool("ask", "failed")]);
   const failed = new JobReader(w.state, w.home).transcript(solo, { width: 80, color: false, utf8: true });
   assert.match(failed.join("\n"), /❌ 🔧 Ran tool/, "the question's own tool failed without a trace");
+});
+
+test("view: questions never hide successful independent tools or change their count", (t) => {
+  const w = world(t);
+  const job = w.job("independent", w.root, hostJob);
+  const dynamic = { type: "tool", nativeTurnId: "n1", id: "d", kind: "other", title: "dynamic" };
+  const command = { ...dynamic, id: "75", kind: "run", summary: "git status" };
+  const ask = (id: string, method: string, nativeId: string) => ({
+    type: "request.opened",
+    request: { ...QUESTION.request, id, method, nativeId },
+  });
+  const resolve = (id: string) => ({ type: "request.resolved", id, outcome: "deny", by: "pane" });
+  w.events(job.id, [
+    ...turnStart(1),
+    { ...dynamic, status: "started" },
+    ask("r1", "item/agentMessage", "message:text1"),
+    resolve("r1"),
+    { ...dynamic, status: "completed" },
+    { ...command, status: "started" },
+    ask("r2", "item/tool/requestUserInput", "75"),
+    resolve("r2"),
+    { ...command, status: "completed" },
+    { ...command, status: "completed" },
+  ]);
+  const reader = new JobReader(w.state, w.home);
+  const lines = reader.transcript(job, { width: 80, color: false, utf8: true });
+  assert.deepEqual(
+    lines.filter((line) => line.includes("✅")).map((line) => line.trim()),
+    ["✅ 🔧 Ran tool", "✅ ⚡ Ran git status"],
+  );
+  assert.equal(reader.facts(job).actions, 2);
 });
 
 test("view: what git, the forge or the state folder cannot tell is not shown as clean, absent or an error", async (t) => {

@@ -7,11 +7,18 @@ import { hostDirectory, hostLiveness, readTurnInput, snapshotPath, viewSources }
 import { briefPath, resultPath, screenPath } from "../jobfiles.ts";
 import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { Approvals } from "../protocol/common.ts";
-import { type LogEvent, PANE_SHUTDOWN_CODE, type PendingRequest, SHUTDOWN_CODE } from "../protocol/host.ts";
+import type { LogEvent, PendingRequest } from "../protocol/host.ts";
 import { asksSecret } from "../protocol/session.ts";
 import type { Job } from "../store.ts";
 import { inside } from "../sys/fs.ts";
-import { chainState, endedStatus, endOf, requestsFrom, segmentAt } from "../transports/host-channel.ts";
+import {
+  acceptedFields,
+  chainState,
+  endOf,
+  observedEndStatus,
+  requestsFrom,
+  segmentAt,
+} from "../transports/host-channel.ts";
 import { singleLine, stripTerminalEscapes } from "../ui/format.ts";
 import type { JobFacts, Material } from "./model.ts";
 
@@ -50,14 +57,14 @@ const UNSETTLED = new Set<Job["status"]>(["launching", "running", "blocked", "wa
 export function observed(job: Job, events: LogEvent[], hostDead: () => boolean): Job {
   if (job.turn === null || !UNSETTLED.has(job.status) || events.length === 0) return job;
   const chain = chainState(events, job.turn);
-  const row = { ...job, turn: chain.turn };
+  const row =
+    chain.accepted && chain.turn > job.turn ? { ...job, ...acceptedFields(chain.accepted), detail: null } : job;
   const ended = endOf(events, chain.turn);
   if (ended) {
-    const code = ended.failure?.code;
-    // A shutdown settles only once its host is proven gone, which `wait` checks.
-    if (code === SHUTDOWN_CODE || code === PANE_SHUTDOWN_CODE) return job;
+    const status = observedEndStatus(ended);
+    if (status === null) return job;
     const failure = ended.failure ?? null;
-    return { ...row, status: endedStatus(ended), finished_at: ended.at, failure, detail: failure?.message ?? null };
+    return { ...row, status, finished_at: ended.at, failure, detail: failure?.message ?? null };
   }
   if (hostDead()) return job;
   if (chain.waiting?.reason === "usage_limit") {
@@ -65,8 +72,7 @@ export function observed(job: Job, events: LogEvent[], hostDead: () => boolean):
   }
   const open = requestsFrom(segmentAt(events, events.length - 1));
   if (open.some((request) => request.turn === chain.turn && request.blocking)) return { ...row, status: "blocked" };
-  const accepted = events.some((event) => event.type === "turn.accepted" && event.turn === chain.turn);
-  return accepted && job.status !== "waiting" ? { ...row, status: "running" } : row;
+  return chain.accepted && row.status !== "waiting" ? { ...row, status: "running" } : row;
 }
 
 function hostDead(events: LogEvent[]): boolean {
