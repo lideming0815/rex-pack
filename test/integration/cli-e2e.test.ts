@@ -594,6 +594,11 @@ test("send steers a running structured turn", async (t) => {
   assert.equal(prompts.length, 2);
   assert.match(JSON.stringify(prompts[1]), /also check the tests/);
   assert.match((await w.cli(["result", job.id])).stdout, /steered report/);
+  const log = readFileSync(join(w.state, "hosts", job.id, "events.jsonl"), "utf8")
+    .trim()
+    .split("\n");
+  const steer = log.map((line) => JSON.parse(line)).find((event: Json) => event.type === "turn.steered");
+  assert.equal(steer.text, "also check the tests", "the log keeps what was added, so a view can show it");
 });
 
 test("cancel writes the stop record before the pane closes, and the job ends cancelled", async (t) => {

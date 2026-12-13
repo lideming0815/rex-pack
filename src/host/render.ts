@@ -1,41 +1,23 @@
+import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { type Approvals, PROVIDER_LABELS } from "../protocol/common.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
-import type { ApprovalPersist, Failure, ToolKind, ToolProgress } from "../protocol/session.ts";
+import type { Failure, ToolKind, ToolProgress } from "../protocol/session.ts";
 import * as fmt from "../ui/format.ts";
+import { answeredOf, type Resolved, renderRequest, renderResolved } from "./render-request.ts";
 
-type RenderOptions = fmt.RenderOptions;
-const { bold, cyan, dim, displayWidth, encodeGrantText, formatClock, formatDuration, green, red, renderBox } = fmt;
+export { renderQuestionPrompt, renderRequestCard } from "./render-request.ts";
+
+/** The pane's render options; `jobDir` lets a report path be shown short and linked. */
+export type PaneOptions = fmt.RenderOptions & { jobDir?: string | undefined };
+type RenderOptions = PaneOptions;
+/** Files the view reads on demand: the log records a turn's input and report only by hash. */
+export interface ViewSources {
+  turnInput?: (turn: number) => string | null;
+  reportTitle?: (turn: number) => string | null;
+}
+const { bold, cyan, dim, displayWidth, formatClock, formatDuration, green, red, renderBox } = fmt;
 const { MAX_CONTENT_WIDTH, MIN_LIVE_WIDTH, SPINNER_ASCII, SPINNER_UTF8, renderProgressBar, shortenPath } = fmt;
 const { singleLine, stripUnsafeControls, truncateWidth, wrapWidth, wrapWidthWithFirstLine } = fmt;
-type Question = NonNullable<PendingRequest["questions"]>[number];
-const questionLines = (q: Question): string[] => [q.text, ...(q.options?.length ? [q.options.join(" | ")] : [])];
-function requestLines(r: PendingRequest, enc: (s: string) => string, pre: string[], questions: boolean): string[] {
-  const [cmd, cwd, reason] = pre as [string, string, string];
-  const lines: string[] = [];
-  if (r.command) lines.push(cmd + enc(r.command));
-  if (r.cwd) lines.push(cwd + enc(r.cwd));
-  if (r.paths?.length) lines.push(...r.paths.map(enc));
-  if (r.reason) lines.push(reason + enc(r.reason));
-  if (r.scope === "call" && !r.persist?.length) lines.push("For this tool call only.");
-  if (r.scope === "turn") lines.push("For the rest of this turn.");
-  if (questions) for (const q of r.questions ?? []) lines.push(...questionLines(q));
-  return lines;
-}
-
-function renderRequest(request: PendingRequest): string {
-  const body = requestLines(request, (s) => s, ["", "Directory: ", ""], true);
-  return `${stripUnsafeControls([`┌ ${request.id} ${request.title}`, ...body, `└ ${request.id}`].join("\n"))}\n`;
-}
-export function renderQuestionPrompt(question: Question, index: number, total: number): string {
-  const [text, ...options] = questionLines(question);
-  const lines = [
-    total > 1 ? `Question ${index + 1} of ${total}: ${text}` : text,
-    ...options,
-    question.secret ? "Type your answer and press Enter. Input is hidden." : "Type your answer and press Enter.",
-    "Type /decline to decline or //decline to answer with /decline.",
-  ];
-  return `${stripUnsafeControls(lines.join("\n"))}\n`;
-}
 const seg = (on: unknown, text: string): string => (on ? ` · ${text}` : "");
 
 const EVENT_TEXT: { [K in LogEvent["type"]]: (e: Extract<LogEvent, { type: K }>) => string } = {
@@ -124,16 +106,19 @@ type FinishedAction = ActionBase & {
 type FinishOutcome = {
   status: "completed" | "interrupted" | "failed";
   reportSaved: boolean;
+  reportTitle?: string | undefined;
   failure?: Failure | undefined;
   durationMs: number | null;
 };
+type Headline = ReturnType<typeof headline>;
 
 type CommitItem =
   | { kind: "header"; header: HeaderInfo }
-  | { kind: "turn"; turn: number; at: string }
+  | { kind: "turn"; turn: number; at: string; label: string; input?: Headline }
+  | { kind: "input"; label: string; input: Headline; leadingBlank?: true }
   | { kind: "narration"; text: string }
   | { kind: "action"; action: FinishedAction; leadingBlank?: true }
-  | { kind: "resolved"; id: string; outcome: string; by: string; persist?: ApprovalPersist; leadingBlank?: true }
+  | ({ kind: "resolved"; leadingBlank?: true } & Resolved)
   | { kind: "finish"; outcome: FinishOutcome }
   | { kind: "notice"; text: string; leadingBlank?: true };
 
@@ -150,11 +135,15 @@ export interface ViewState {
   turnStartedAtMs: number | null;
   actionCount: number;
   inProgress: Map<string, InProgressAction>;
+  /** Tools that only carry a question to the requester: the question card already shows them. */
+  askTools: Set<string>;
   completedIds: Set<string>;
   lastActionLabel: string | null;
   responding: boolean;
   afterNarration: boolean;
   pendingRequests: Map<string, PendingRequest>;
+  /** A secret was asked for this turn, so its report is not quoted on screen: the worker may have written it there. */
+  secretAsked: boolean;
 }
 type Reduced = { state: ViewState; commit: CommitItem[] };
 
@@ -221,9 +210,10 @@ function actionPhrase(action: ActionBase, o: PhraseOpts): string {
 }
 
 export function createViewState(header: HeaderInfo): ViewState {
-  const empty = { ...quiet(), completedIds: new Set<string>(), pendingRequests: new Map<string, PendingRequest>() };
+  const sets = { askTools: new Set<string>(), completedIds: new Set<string>() };
+  const empty = { ...quiet(), ...sets, pendingRequests: new Map<string, PendingRequest>() };
   const clock = { hostStartedAtMs: null, turn: null, turnStartedAtMs: null, actionCount: 0, lastActionLabel: null };
-  return { ...empty, ...clock, header: { ...header }, headerPrinted: false, phase: "starting" };
+  return { ...empty, ...clock, header: { ...header }, headerPrinted: false, phase: "starting", secretAsked: false };
 }
 function afterBlank<T extends Extract<CommitItem, { leadingBlank?: true }>>(state: ViewState, item: T): T {
   return state.afterNarration ? { ...item, leadingBlank: true } : item;
@@ -242,6 +232,10 @@ function reduceTool(state: ViewState, event: Extract<LogEvent, { type: "tool" }>
     const startedAtMs = prev?.startedAtMs ?? atMs ?? 0;
     inProgress.set(event.id, defined({ id: event.id, startedAtMs, kind, summary, paths, progress }));
     return { state: { ...state, inProgress, responding: false }, commit: [] };
+  }
+  if (state.askTools.has(event.id)) {
+    const completedIds = new Set(state.completedIds).add(event.id);
+    return { state: { ...state, inProgress, completedIds, responding: false }, commit: [] };
   }
   const durationMs = event.durationMs ?? (prev && atMs !== null ? Math.max(0, atMs - prev.startedAtMs) : undefined);
   const noMatches = event.noMatches === true;
@@ -266,11 +260,27 @@ function reduceResolved(state: ViewState, event: Extract<LogEvent, { type: "requ
     else if (phase === "blocked") phase = state.headerPrinted ? "ready" : "starting";
   }
   const persist = event.persist ? { persist: event.persist } : {};
-  const item = afterBlank(state, { kind: "resolved", id: event.id, outcome: event.outcome, by: event.by, ...persist });
+  const answered = answeredOf(state.pendingRequests.get(event.id), event.answers);
+  const resolved = {
+    id: event.id,
+    outcome: event.outcome,
+    by: event.by,
+    ...persist,
+    ...(answered ? { answered } : {}),
+  };
+  const item = afterBlank(state, { kind: "resolved", ...resolved });
   return { state: { ...state, pendingRequests, phase, afterNarration: false }, commit: [item] };
 }
 
-export function reduceEvent(state: ViewState, event: LogEvent): Reduced {
+const TURN_LABELS = { pane: "typed here", retry: "retry", resume: "resume" } as const;
+
+/** The tool a question arrived through: the latest one still running that says nothing about itself. */
+function askToolFor(state: ViewState): string | undefined {
+  const silent = [...state.inProgress.values()].filter((a) => (a.kind ?? "other") === "other" && !a.summary);
+  return silent.at(-1)?.id;
+}
+
+export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSources = {}): Reduced {
   const blockedOr = (phase: ViewState["phase"]) => (anyBlocking(state.pendingRequests) ? "blocked" : phase);
   switch (event.type) {
     case "host.started":
@@ -289,10 +299,19 @@ export function reduceEvent(state: ViewState, event: LogEvent): Reduced {
       return { state: { ...state, ...quiet(), headerPrinted: true, phase: "failed" }, commit };
     }
     case "turn.accepted": {
-      const fresh = { ...quiet(), actionCount: 0, completedIds: new Set<string>(), lastActionLabel: null };
+      const sets = { askTools: new Set<string>(), completedIds: new Set<string>() };
+      const fresh = { ...quiet(), ...sets, actionCount: 0, lastActionLabel: null, secretAsked: false };
       const turn = { turn: event.turn, turnStartedAtMs: parseMs(event.at), waiting: undefined };
       const next: ViewState = { ...state, ...fresh, ...turn, phase: blockedOr("working") };
-      return { state: next, commit: [{ kind: "turn", turn: event.turn, at: event.at }] };
+      const typed = event.by === "cli" || event.by === "pane" ? sources.turnInput?.(event.turn) : null;
+      const label = event.by === "cli" ? (event.turn === 1 ? "brief" : "follow-up") : TURN_LABELS[event.by];
+      const input = typed ? { input: headline(briefTask(typed).task) } : {};
+      return { state: next, commit: [{ kind: "turn", turn: event.turn, at: event.at, label, ...input }] };
+    }
+    case "turn.steered": {
+      if (!event.text?.trim()) return { state, commit: [] };
+      const item = afterBlank(state, { kind: "input", label: "steered", input: headline(event.text) });
+      return { state: { ...state, afterNarration: false }, commit: [item] };
     }
     case "model":
       return { state: { ...state, header: { ...state.header, model: event.model } }, commit: [] };
@@ -308,10 +327,13 @@ export function reduceEvent(state: ViewState, event: LogEvent): Reduced {
     case "request.opened": {
       const { request } = event;
       const pendingRequests = new Map(state.pendingRequests).set(request.id, request);
+      const asking = request.kind === "question" ? askToolFor(state) : undefined;
+      const askTools = asking ? new Set(state.askTools).add(asking) : state.askTools;
+      const secretAsked = state.secretAsked || (request.questions ?? []).some((q) => q.secret);
       const blocks = request.blocking && request.kind !== "elicitation";
       const afterNarration = request.kind !== "elicitation" ? false : state.afterNarration;
       const phase = blocks ? "blocked" : state.phase;
-      return { state: { ...state, pendingRequests, phase, afterNarration }, commit: [] };
+      return { state: { ...state, pendingRequests, askTools, secretAsked, phase, afterNarration }, commit: [] };
     }
     case "request.resolved":
       return reduceResolved(state, event);
@@ -320,6 +342,8 @@ export function reduceEvent(state: ViewState, event: LogEvent): Reduced {
       const durationMs =
         state.turnStartedAtMs !== null && atMs !== null ? Math.max(0, atMs - state.turnStartedAtMs) : null;
       const outcome: FinishOutcome = { status: event.status, reportSaved: event.report !== null, durationMs };
+      const reportTitle = event.report === null || state.secretAsked ? null : sources.reportTitle?.(event.turn);
+      if (reportTitle) outcome.reportTitle = reportHeadline(reportTitle);
       if (event.failure !== undefined) outcome.failure = event.failure;
       const phase = event.status === "completed" ? "done" : "failed";
       const next: ViewState = { ...state, ...quiet(), completedIds: new Set(), waiting: undefined, phase };
@@ -371,23 +395,47 @@ function renderHeader(header: HeaderInfo, opts: RenderOptions): string {
     `${providerLabel(header.provider)}${model ? ` ${cyan(model, color)}` : ""}`,
   ];
   if (effort) line1.push(`${icon("🧠")}${effort}`);
-  if (speed) line1.push(`${icon("⚡")}${speed}${header.speedPending ? " (requested)" : ""}`);
-  line1.push(`${icon("🛡\uFE0F")}${header.approvals} approvals`);
+  if (speed && (header.speedPending || speed !== "default")) {
+    line1.push(`${icon("⚡")}${speed}${header.speedPending ? " (requested)" : ""}`);
+  }
+  const grant = `${icon("🛡\uFE0F")}${header.approvals} approvals`;
+  const guard = `${sep}${header.approvals === "full-access" ? fmt.paint(grant, "\x1b[33m", color) : grant}`;
+  const room = Math.max(1, contentWidthOf(opts) - 4 - displayWidth(guard));
+  while (line1.length > 2 && displayWidth(line1.join(sep)) > room) line1.pop();
+  const lead = truncateWidth(line1.join(sep), room, utf8);
   const dir = singleLine(shortenPath(header.workdir, undefined, opts.home));
   const branchPart = branch ? `${sep}${icon("🌿")}${branch}` : "";
   const dirRoom = contentWidthOf(opts) - 4 - displayWidth(`${icon("📁")}${branchPart}`);
   const line2 = [`${icon("📁")}${fitPathTail(dir, dirRoom, utf8)}`];
   if (branch) line2.push(`${icon("🌿")}${cyan(branch, color)}`);
   const box = { ...boxBase(opts), borderColor: "dim", wrap: false, fit: true } as const;
-  return renderBox([line1.join(sep), line2.join(sep)], box);
+  return renderBox([`${lead}${guard}`, line2.join(sep)], box);
 }
-function renderTurnHeader(turn: number, at: string, opts: RenderOptions): string {
+function renderInput(label: string | null, input: Headline, opts: RenderOptions): string {
+  const width = contentWidthOf(opts);
+  const lead = `${width >= 24 ? "   " : ""}${opts.utf8 ? "↳" : "->"} ${label ? `${label}: ` : ""}`;
+  const more = input.more > 0 ? ` (+${input.more} ${input.more === 1 ? "line" : "lines"})` : "";
+  const room = Math.max(1, width - displayWidth(lead) - displayWidth(more));
+  const text = truncateWidth(singleLine(input.line), room, opts.utf8);
+  return truncateWidth(`${dim(lead, opts.color)}${text}${dim(more, opts.color)}`, width, opts.utf8);
+}
+function renderTurnHeader(item: Extract<CommitItem, { kind: "turn" }>, opts: RenderOptions): string {
   const marker = cyan(opts.utf8 ? "▶" : ">", opts.color);
-  const line = ` ${marker} ${bold(`Turn ${turn}`, opts.color)}${dim(`${sepOf(opts)}${formatClock(at, opts.timeZone)}`, opts.color)}`;
-  return `\n${truncateWidth(line, contentWidthOf(opts), opts.utf8)}`;
+  const sep = sepOf(opts);
+  const note = `${sep}${formatClock(item.at, opts.timeZone)}${sep}${item.label}`;
+  const line = ` ${marker} ${bold(`Turn ${item.turn}`, opts.color)}${dim(note, opts.color)}`;
+  const head = `\n${truncateWidth(line, contentWidthOf(opts), opts.utf8)}`;
+  return item.input ? `${head}\n${renderInput(null, item.input, opts)}` : head;
 }
 
-function renderNarration(text: string, opts: RenderOptions): string {
+/** Narration without its leading blank lines, and with paths into the job folder cut down to the file name. */
+function tidyNarration(text: string, jobDir: string | undefined): string {
+  const body = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  return jobDir ? body.replaceAll(`file://${jobDir}/`, "").replaceAll(`${jobDir}/`, "") : body;
+}
+
+function renderNarration(raw: string, opts: RenderOptions): string {
+  const text = tidyNarration(raw, opts.jobDir);
   if (text.trim().length === 0) return "";
   const width = contentWidthOf(opts);
   if (width < 12) return wrapWidth(text, width).join("\n");
@@ -425,33 +473,14 @@ function renderAction(action: FinishedAction, opts: RenderOptions): string {
   }
   return truncateWidth(left, width, utf8);
 }
-type CardOptions = RenderOptions & { questionFollows?: boolean | undefined };
-
-export function renderRequestCard(request: PendingRequest, opts: CardOptions): string {
-  const { utf8 } = opts;
-  const isQuestion = request.kind === "question";
-  const title = `${utf8 ? "✋ " : "! "}${isQuestion ? "Question" : "Approval needed"}${sepOf(opts)}${singleLine(request.id)}`;
-  const icons = utf8 ? ["⚡ ", "📁 ", "💡 "] : ["$ ", "cwd: ", "reason: "];
-  const inline = !opts.questionFollows;
-  const body = [encodeGrantText(request.title), ...requestLines(request, encodeGrantText, icons, inline)];
-  if (inline) {
-    const keys = utf8 ? "⌨\uFE0F  " : "";
-    const sep = utf8 ? "  ·  " : " | ";
-    const persist = request.persist ?? [];
-    const actions = isQuestion
-      ? ["n [reason] to decline"]
-      : persist.length
-        ? [
-            "y once",
-            ...(persist.includes("session") ? ["s this session"] : []),
-            ...(persist.includes("always") ? ["a always"] : []),
-            "n [reason] to decline",
-          ]
-        : ["y to approve", "n [reason] to decline"];
-    body.push("", `${keys}${actions.join(sep)}`);
-  }
-  const box = renderBox(body, { ...boxBase(opts), title, borderColor: "yellow", wrap: true, preserveSpaces: true });
-  return `\n${box}\n\n`;
+/** The report by name, linked to the file where the terminal renders links, then its first line. */
+function reportLine(title: string, opts: RenderOptions): string {
+  const name = "result.md";
+  const lead = `${opts.utf8 ? "📄 " : ""}${name}${sepOf(opts)}`;
+  const text = truncateWidth(singleLine(title), Math.max(1, contentWidthOf(opts) - 4 - displayWidth(lead)), opts.utf8);
+  const link = opts.jobDir && opts.color && contentWidthOf(opts) >= 24;
+  const linked = link ? fmt.hyperlink(name, `file://${encodeURI(`${opts.jobDir}/${name}`)}`) : name;
+  return `${lead.replace(name, linked)}${text}`;
 }
 function renderFinishCard(outcome: FinishOutcome, opts: RenderOptions): string {
   const { status, failure } = outcome;
@@ -471,10 +500,12 @@ function renderFinishCard(outcome: FinishOutcome, opts: RenderOptions): string {
   }
   if (status !== "failed" && dur !== null) parts.push(dim(dur, color));
   const borderColor = status === "completed" ? "green" : status === "interrupted" ? "yellow" : "red";
+  if (outcome.reportTitle) note = reportLine(outcome.reportTitle, opts);
   const lines = note !== undefined ? [parts.join(sepOf(opts)), note] : [parts.join(sepOf(opts))];
   return renderBox(lines, { ...boxBase(opts), borderColor, fit: true, wrap: status === "failed" });
 }
-function footerStatus(state: ViewState, opts: RenderOptions): { status: string; progress: string } {
+/** What the worker is doing right now, as the live footer words it. */
+export function footerStatus(state: ViewState, opts: RenderOptions): { status: string; progress: string } {
   const sep = sepOf(opts);
   let active: InProgressAction | undefined;
   for (const entry of state.inProgress.values()) if (entry.progress !== undefined || !active?.progress) active = entry;
@@ -519,17 +550,15 @@ export function renderCommit(item: CommitItem, opts: RenderOptions): string {
     case "header":
       return `${renderHeader(item.header, opts)}\n`;
     case "turn":
-      return `${renderTurnHeader(item.turn, item.at, opts)}\n`;
+      return `${renderTurnHeader(item, opts)}\n`;
+    case "input":
+      return `${lead}${renderInput(item.label, item.input, opts)}\n`;
     case "narration":
       return `${renderNarration(item.text, opts)}\n`;
     case "action":
       return `${lead}${renderAction(item.action, opts)}\n`;
-    case "resolved": {
-      const icon = opts.utf8 ? (item.outcome === "approve" || item.outcome === "answer" ? "✓ " : "✕ ") : "";
-      const scope = item.persist ? ` (${item.persist})` : "";
-      const line = `${width >= 24 ? "   " : ""}${icon}${singleLine(item.id)} ${singleLine(item.outcome)}${scope} (${singleLine(item.by)})`;
-      return `${lead}${dim(truncateWidth(line, width, opts.utf8), opts.color)}\n`;
-    }
+    case "resolved":
+      return `${lead}${renderResolved(item, opts, width)}\n`;
     case "finish":
       return `\n${renderFinishCard(item.outcome, opts)}\n`;
     default:

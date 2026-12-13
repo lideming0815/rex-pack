@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { renderBrief } from "../src/lifecycle.ts";
 import {
   bearerMatches,
   formatHttpUrl,
@@ -14,8 +15,10 @@ import {
   normalizeHttpPath,
   tokenDigest,
 } from "../src/mcp/auth.ts";
+import { briefTask, headline } from "../src/protocol/brief.ts";
 import { PROVIDER_IDS, type ProviderId } from "../src/protocol/common.ts";
 import { OVERDUE_RESET_CAP_MS, parseResetTime, validateResetWindow } from "../src/providers/reset-time.ts";
+import { summarizeSafeCommand } from "../src/providers/tool-summary.ts";
 import {
   isCredentialName,
   maskArgs,
@@ -793,4 +796,33 @@ test("bearerMatches: only `Bearer <token>` for the expected digest; duplicates n
   assert.equal(formatHttpUrl({ host: "::1", port: 7429, path: "/mcp" }), "http://[::1]:7429/mcp");
   assert.equal(formatHttpUrl({ host: "[::1]", port: 1, path: "/" }), "http://[::1]:1/");
   assert.equal(formatHttpUrl({ host: "127.0.0.1", port: 7429, path: "/mcp" }), "http://127.0.0.1:7429/mcp");
+});
+
+table(
+  "summarizeSafeCommand: environment setup before a command is skipped, and only listed commands are named",
+  summarizeSafeCommand,
+  [
+    ["/bin/zsh -lc 'git status'", { kind: "run", summary: "git status" }],
+    ["/bin/zsh -lc 'export PATH=/x/bin:$PATH; git status'", { kind: "run", summary: "git status" }],
+    [
+      "/bin/zsh -lc 'export PATH=/x/bin:$PATH FOO=1; unset BAR; BASE=abc; git diff'",
+      { kind: "run", summary: "git diff" },
+    ],
+    [
+      "/bin/zsh -lc 'export CHROME_BIN='\"'\"'/Applications/Google Chrome'\"'\"'; git log'",
+      { kind: "run", summary: "git log" },
+    ],
+    ["export A=1 && git status", { kind: "run", summary: "git status" }],
+    ["export A=1; secret-tool --token abc", { kind: "run" }],
+    ["export A=$(curl example.test); git status", { kind: "run" }],
+  ],
+);
+
+test("briefTask: the task comes back out of a rendered brief; other text is its own task", () => {
+  const job = { id: "codex-1", workdir: "/w", job_dir: "/j", branch: null, transport: "host" } as const;
+  const task = "# Fix the parser\n\nIt drops the last line.\n\n## Report (required)\n\nmention the test";
+  assert.deepEqual(briefTask(renderBrief(task, job, true)), { task, brief: true });
+  assert.deepEqual(briefTask("  now the second\n"), { task: "now the second", brief: false });
+  assert.deepEqual(headline(task), { line: "Fix the parser", more: 3 });
+  assert.deepEqual(headline("\n\n"), { line: "", more: 0 });
 });

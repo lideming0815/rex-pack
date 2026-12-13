@@ -1247,6 +1247,38 @@ test("PTY: a question with a secret answer, then an approval with y; the secret 
   assert.ok(!readFileSync(join(f.jobDir, "screen.txt"), "utf8").includes(secret));
 });
 
+test("PTY: a turn shows its instruction, an answered question its answer, and the finish card the report", async (t) => {
+  if (!HAS_PTY) return t.skip("Python 3 PTY unavailable");
+  const question = {
+    nativeId: "ask",
+    method: "item/tool/requestUserInput",
+    kind: "question",
+    blocking: true,
+    title: "Settings",
+    questions: [{ id: "q1", text: "Favourite colour?", secret: false, options: ["teal", "red"] }],
+  };
+  const f = hostJob(
+    t,
+    { turns: [{ requests: [question], report: "# Colour chosen\n\n{answers}" }, { report: "second" }] },
+    { terminal: true, cols: 100, env: { LC_ALL: "en_US.UTF-8" } },
+  );
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const shown = () => stripTerminalEscapes(f.screen());
+  const first = await f.send("pick a colour\nand report it");
+  await until(() => (shown().includes("teal | red") ? true : undefined));
+  await f.rex.type("pane-1", "teal\r");
+  assert.equal((await f.wait(first)).status, "done");
+  await until(() => (shown().includes("result.md") ? true : undefined));
+  assert.match(shown(), /Turn 1 · \d\d:\d\d · brief\r?\n\s+↳ pick a colour \(\+1 line\)/);
+  assert.ok(shown().includes("r1 Favourite colour? → teal (pane)"), shown());
+  assert.ok(shown().includes("📄 result.md · Colour chosen"), shown());
+  assert.ok(!shown().includes("Question 1 of 1"), "a single question is named twice");
+  assert.deepEqual(ofType(f.events(), "request.resolved")[0]?.answers, { q1: "teal" });
+  const second = await f.send("now the second");
+  assert.equal((await f.wait(second)).status, "done");
+  await until(() => (/Turn 2 · \d\d:\d\d · follow-up\r?\n\s+↳ now the second/.test(shown()) ? true : undefined));
+});
+
 test("PTY: advertised persist scopes accept s/a in the pane and reject them when unadvertised", async (t) => {
   if (!HAS_PTY) return t.skip("Python 3 PTY unavailable");
   const sessionReq: FakeRequest = {

@@ -40,6 +40,16 @@ function answerMatches(request: proto.PendingRequest, decision: Decision): boole
   return request.kind === "question" && keys.length > 0 && keys.every((id) => ids.has(id));
 }
 
+/** The answers safe to log: those to questions that are not secret. */
+function openAnswers(request: proto.PendingRequest, decision: Decision): { answers?: Record<string, string> } {
+  if (decision.kind !== "answer") return {};
+  const open = (request.questions ?? []).filter((question) => !question.secret).map((question) => question.id);
+  const answers = Object.fromEntries(
+    open.flatMap((id) => (id in decision.answers ? [[id, decision.answers[id]!]] : [])),
+  );
+  return Object.keys(answers).length > 0 ? { answers } : {};
+}
+
 /** Provider approval and question requests: held until a turn is known, shown, then settled once. */
 export class Requests {
   private readonly host: RequestHost;
@@ -150,7 +160,8 @@ export class Requests {
       const outcome = withdrawn ? "withdrawn" : decision.kind;
       const persist =
         !withdrawn && decision.kind === "approve" && decision.persist ? { persist: decision.persist } : {};
-      host.show(host.log.append({ type: "request.resolved", id: request.id, outcome, by, ...persist }));
+      const answers = withdrawn ? {} : openAnswers(request, decision);
+      host.show(host.log.append({ type: "request.resolved", id: request.id, outcome, by, ...persist, ...answers }));
     }
     entry.resolve(decision);
     // PROTOCOL: once the provider's callback has run, a person's decision is logged as delivered, so a

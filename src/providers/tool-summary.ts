@@ -11,7 +11,13 @@ const words = (text: string) => new Set(text.split(" "));
 const SHELL_WRAPPER = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+([\s\S]+)$/;
 const SHELL_WORD = `(?:'[^']*'|"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|(?:\\\\.|[^\\s;&|])+)`;
 const LEADING_CD = new RegExp(`^cd\\s+(?:(?:-[LP]|--)\\s+)?${SHELL_WORD}\\s*&&\\s*`);
-const LEADING_ENV = /^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|(?:\\.|[^\s;&|])*)\s+/;
+const ASSIGNMENT = `[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|(?:\\\\.|[^\\s;&|])*)`;
+const LEADING_ENV = new RegExp(`^${ASSIGNMENT}\\s+`);
+// A whole statement that only prepares the environment: `export A=b C=d;`, `unset A;`, `A=b;`.
+const LEADING_SETUP = new RegExp(
+  `^(?:export\\s+${ASSIGNMENT}(?:\\s+${ASSIGNMENT})*\\s*|unset\\s+[A-Za-z_][A-Za-z0-9_ ]*|${ASSIGNMENT}\\s*)(?:;|&&)\\s*`,
+);
+const leadingPrefix = (cmd: string) => LEADING_CD.exec(cmd) ?? LEADING_SETUP.exec(cmd) ?? LEADING_ENV.exec(cmd);
 const NODE_VALUE_FLAGS = words(
   "-r --require --import --loader -C --conditions --env-file --env-file-if-exists --test-reporter --test-reporter-destination --test-name-pattern --test-shard",
 );
@@ -81,13 +87,12 @@ export function collectSafePaths(values: ReadonlyArray<unknown>): string[] {
 export function unwrapShellCommand(raw: string): string {
   let cmd = raw.trim();
   const arg = SHELL_WRAPPER.exec(cmd)?.[1]?.trim();
-  const single = arg ? /^'((?:[^']|'\\'')*)'$/.exec(arg)?.[1] : undefined;
+  const single = arg ? /^'((?:[^']|'\\''|'"'"')*)'$/.exec(arg)?.[1] : undefined;
   const double = arg ? /^"((?:\\[\s\S]|[^"\\])*)"$/.exec(arg)?.[1] : undefined;
-  if (typeof single === "string") cmd = single.replace(/'\\''/g, "'").trim();
+  if (typeof single === "string") cmd = single.replace(/'\\''|'"'"'/g, "'").trim();
   else if (typeof double === "string") cmd = double.replace(/\\(["\\$`])/g, "$1").trim();
-  for (let prefix = LEADING_CD.exec(cmd) ?? LEADING_ENV.exec(cmd); prefix; ) {
+  for (let prefix = leadingPrefix(cmd); prefix; prefix = leadingPrefix(cmd)) {
     cmd = cmd.slice(prefix[0].length).trimStart();
-    prefix = LEADING_CD.exec(cmd) ?? LEADING_ENV.exec(cmd);
   }
   return cmd;
 }

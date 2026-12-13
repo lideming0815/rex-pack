@@ -6,6 +6,7 @@ import { HOST_PROTOCOL_VERSION, type HostSpec, LogEvent } from "../protocol/host
 import { inside, syncDirectory, writeFileAtomic, writeFileExclusive } from "../sys/fs.ts";
 import { hostLockKey, type LockRelease, takeLock, takeLockSync } from "../sys/locks.ts";
 import { type HostLiveness, type ProcessIdentity, signalProcess as signal, verifyIdentity } from "../sys/process.ts";
+import type { ViewSources } from "./render.ts";
 
 type Errno = NodeJS.ErrnoException;
 const code = (error: unknown) => (error as Errno).code ?? "";
@@ -292,6 +293,12 @@ export function writeTurnInput(hostDir: string, turn: number, text: string): str
 
 export const readTurnInput = (hostDir: string, turn: number): string | null =>
   unlessMissing(() => fs.readFileSync(turnInputPath(hostDir, turn), "utf8"), null);
+
+/** What a view of this host's log reads on demand: a turn's input and the report it saved. Unreadable is null. */
+export const viewSources = (hostDir: string): ViewSources => ({
+  turnInput: (turn) => attempt(() => readTurnInput(hostDir, turn)) ?? null,
+  reportTitle: (turn) => attempt(() => fs.readFileSync(snapshotPath(hostDir, turn), "utf8")) ?? null,
+});
 
 /** Copy the job's result.md, when newer than `acceptedAt` and unchanged while read, into the turn's folder. */
 export function snapshot(hostDir: string, jobDir: string, turn: number, acceptedAt: number) {

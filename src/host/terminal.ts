@@ -4,9 +4,10 @@ import { Writable } from "node:stream";
 import type { HostSpec, LogEvent, PendingRequest } from "../protocol/host.ts";
 import type { Decision } from "../protocol/session.ts";
 import { gitBranch } from "../sys/process.ts";
-import { detectRenderOptions, type RenderOptions, stripUnsafeControls as safeText } from "../ui/format.ts";
+import { detectRenderOptions, stripUnsafeControls as safeText } from "../ui/format.ts";
 import { PaneWriter } from "../ui/tty.ts";
 import * as render from "./render.ts";
+import { viewSources } from "./state.ts";
 
 type PaneState = Parameters<typeof render.statusOsc>[0];
 const LIVE = new Set(["starting", "working", "waiting"]);
@@ -30,8 +31,9 @@ interface TerminalHost {
  * commits are deferred while input is owned, and a secret answer is never echoed or left in readline.
  */
 export class Terminal {
-  readonly opts: RenderOptions;
+  readonly opts: render.PaneOptions;
   private view: render.ViewState;
+  private readonly sources: render.ViewSources;
   private readonly pane: PaneWriter;
   private readonly host: TerminalHost;
   private readonly tty = process.stdin.isTTY ?? false;
@@ -50,7 +52,9 @@ export class Terminal {
   constructor(spec: HostSpec, host: TerminalHost) {
     this.host = host;
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    this.opts = { ...detectRenderOptions(process.env, process.stdout, homedir()), workdir: spec.workdir, timeZone };
+    const detected = detectRenderOptions(process.env, process.stdout, homedir());
+    this.opts = { ...detected, workdir: spec.workdir, timeZone, jobDir: spec.jobDir };
+    this.sources = viewSources(spec.hostDir);
     this.view = render.createViewState({
       worker: spec.worker ?? spec.provider,
       ...(spec.label ? { label: spec.label } : {}),
@@ -147,7 +151,7 @@ export class Terminal {
   }
 
   show(event: LogEvent): void {
-    const { state, commit } = render.reduceEvent(this.view, event);
+    const { state, commit } = render.reduceEvent(this.view, event, this.sources);
     this.view = state;
     if (!LIVE.has(state.phase)) {
       this.stopSpinner();
