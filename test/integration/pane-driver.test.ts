@@ -18,6 +18,7 @@ import {
   PromptStopped,
   realClock,
   send,
+  waitTurn,
 } from "../../src/transports/pane-driver.ts";
 import { resolveWorker } from "../../src/workers.ts";
 import { fakeRexCli } from "../helpers/fake-rex-cli.ts";
@@ -491,6 +492,20 @@ suite("pane driver", { concurrency: 4 }, () => {
         [["block", "call", "-b", block, "input", "-"]],
       );
     }
+  });
+
+  test("a Pi turn stopped before anyone waited has ended; another agent's bare idle has not", async (t) => {
+    const r = rig(t);
+    const j = r.newJob("agy");
+    assert.equal((await r.launch(j)).ok, true);
+    const block = j.job.block_id ?? "";
+    const since = Date.now();
+    const idle = async (app: string) => {
+      r.fake.setStatus(block, [{ app, state: "idle", updated_at: new Date().toISOString() }]);
+      return waitTurn(r.rexFor(), block, { since, timeoutMs: 800 });
+    };
+    assert.equal((await idle("antigravity")).status, "running");
+    assert.equal((await idle("pi")).status, "done");
   });
 
   test("a follow-up sets the last report aside, so a turn that writes none is no_result", async (t) => {

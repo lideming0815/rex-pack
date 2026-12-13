@@ -291,7 +291,8 @@ export async function waitTurn(rex: Rex, block: string, o: WaitOptions, clock: C
     sawWorking ||= st === "working";
     if (st === "done") return { status: "done", detail: msg || "done" };
     // agy and codex report idle while a prompt sits in the input box; count it only after work.
-    if (st === "idle" && (sawWorking || o.finished?.())) return { status: "done", detail: "idle" };
+    // Pi's extension reports idle only once a turn is over, such as one stopped with Escape.
+    if (st === "idle" && (sawWorking || rec?.app === "pi" || o.finished?.())) return { status: "done", detail: "idle" };
     if (st === "error") return { status: "error", detail: msg || "the worker reported an error" };
     if (fresh && st === "blocked") {
       const question = `${rec.kind ?? "blocked"}: ${msg}`.trim();
