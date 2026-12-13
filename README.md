@@ -299,11 +299,21 @@ rex-pack stack init billing && rex-pack stack add feat/schema   # stacked PRs, o
 rex-pack stack status                                 # each step's state, PR, and whether it needs a restack
 rex-pack stack diff 2                                 # review step 2 in rexdiff beside this pane
 rex-pack stack restack && rex-pack stack submit       # rebase bottom to top, push, open draft PRs
+rex-pack view --materials '.owner-mode/*'             # this Rex session's workers by checkout, with PR and CI
 ```
 
 `wait` exits **0** when everything is done, **10** if a worker needs you, **11** if one failed,
 **12** if one is waiting out a usage limit, **13** if a pane worker stalled under `--stall-after`, and
 **124** if one is still working (just `wait` again).
+
+`view` is a read-only panel of the workers of one Rex session, grouped by the checkout they work in.
+Each checkout shows its branch, commit, uncommitted files, and the open pull or merge request with
+its checks (`gh` for github.com origins, `glab` for others; it warns when the checks ran on another
+commit than the one on disk). Each worker shows its task, what it is doing or what it handed back,
+and how long it has worked or when it finished. The lower half pages through the selected worker's
+task and follow-ups, its reports, its transcript, and the files under `--materials` folders that
+mention it. Enter jumps to the worker's pane or opens the pull request; the panel never answers,
+approves, sends, or cancels. `--once` prints it and exits.
 
 ## 🔌 MCP server
 

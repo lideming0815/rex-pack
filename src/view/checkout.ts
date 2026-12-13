@@ -1,0 +1,59 @@
+import { existsSync } from "node:fs";
+import { basename } from "node:path";
+import { cleanGitEnv, gitRepoRoot, runSupervised } from "../sys/process.ts";
+
+export interface Checkout {
+  root: string;
+  /** The main repository's root, where shared material lives; the root itself outside a linked worktree. */
+  main: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  dirty: number;
+  origin: string | null;
+  state: "git" | "plain" | "missing";
+}
+
+const OUTPUT = { cap: 4 * 1024 * 1024, keep: "head" as const };
+
+/** Where `workdir` belongs, read from git's files without running git. */
+export function locate(workdir: string): Pick<Checkout, "root" | "main" | "name" | "state"> {
+  const roots = existsSync(workdir) ? gitRepoRoot(workdir) : null;
+  const root = roots?.checkout ?? workdir;
+  const state = roots ? "git" : existsSync(workdir) ? "plain" : "missing";
+  return { root, main: roots?.main ?? root, name: basename(root), state };
+}
+
+/** Parses `git status --porcelain=v2 --branch`; a detached HEAD has no branch. */
+export function parseStatus(stdout: string): Pick<Checkout, "branch" | "head" | "dirty"> {
+  const lines = stdout.split("\n").filter(Boolean);
+  const field = (name: string) => lines.find((line) => line.startsWith(`# ${name} `))?.slice(name.length + 3) ?? null;
+  const [oid, head] = [field("branch.oid"), field("branch.head")];
+  return {
+    branch: head === "(detached)" ? null : head,
+    head: oid === "(initial)" ? null : oid,
+    dirty: lines.filter((line) => !line.startsWith("#")).length,
+  };
+}
+
+export async function readCheckout(workdir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Checkout> {
+  const place = locate(workdir);
+  const none = { branch: null, head: null, dirty: 0, origin: null };
+  if (place.state !== "git") return { ...place, ...none };
+  // Without optional locks, a status here never makes a worker's own git command wait on the index.
+  const child = { ...cleanGitEnv(env), GIT_OPTIONAL_LOCKS: "0" };
+  const git = (...args: string[]) =>
+    runSupervised("git", ["-C", place.root, ...args], {
+      cwd: place.root,
+      env: child,
+      timeoutMs: 5_000,
+      signal,
+      output: OUTPUT,
+    });
+  const [status, origin] = await Promise.all([
+    git("status", "--porcelain=v2", "--branch"),
+    git("config", "--get", "remote.origin.url"),
+  ]);
+  const parsed = status.code === 0 ? parseStatus(status.stdout) : none;
+  return { ...place, ...parsed, origin: origin.code === 0 ? origin.stdout.trim() || null : null };
+}
