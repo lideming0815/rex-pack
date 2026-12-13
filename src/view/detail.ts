@@ -2,6 +2,7 @@
 import { briefPath } from "../jobfiles.ts";
 import * as fmt from "../ui/format.ts";
 import { type Group, type Item, type Material, type Row, staleReview } from "./model.ts";
+import { deltaText } from "./render.ts";
 import { type JobReader, materialsFor } from "./sources.ts";
 
 const { bold, dim, green, red, stripTerminalEscapes, stripUnsafeControls, wrapWidth } = fmt;
@@ -90,11 +91,22 @@ function reviewLines(group: Group, o: DetailOptions): string[] {
   return lines;
 }
 
+/** The count, then in plain words what it is counted from and what it leaves out. */
+function deltaLines(group: Group, o: DetailOptions): string[] {
+  const { delta } = group.checkout;
+  if (!delta?.files) return [];
+  const from = delta.base
+    ? `自 ${fmt.singleLine(delta.base)} 分叉以来的全部改动，含未提交的修改`
+    : "只算未提交的修改（没有 origin/HEAD，不知道主干是哪条分支）";
+  const note = wrapWidth(`${from}；还没被 git 跟踪的新文件不计`, o.width).map((line) => dim(line, o.color));
+  return [`改动 ${deltaText(delta, o.color)} ${dim(`· ${delta.files} 个文件`, o.color)}`, ...note, ""];
+}
+
 function groupDetail(group: Group, o: DetailOptions): Detail {
   const jobIds = group.rows.map((row) => row.job.id);
   const materials = materialsFor(group.materials, jobIds);
   const where = dim(fmt.singleLine(group.checkout.root), o.color);
-  const above = [where, ...reviewLines(group, o), ""];
+  const above = [where, ...deltaLines(group, o), ...reviewLines(group, o), ""];
   const lines = [...above, ...materialLines(materials, jobIds, o)];
   const chosen = { steps: materials.length, file: materials[o.step]?.path ?? null, focus: above.length + 1 + o.step };
   return { tabs: GROUP_TABS, lines, ...chosen };

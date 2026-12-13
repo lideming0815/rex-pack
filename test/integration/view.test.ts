@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Job, Store } from "../../src/store.ts";
 import { displayWidth } from "../../src/ui/format.ts";
 import { compose, frameOf, parseKeys, pressKey, startUi, type Ui } from "../../src/view/app.ts";
+import { parseShortstat } from "../../src/view/checkout.ts";
 import { forgeOf, parseGithub, parseGitlab } from "../../src/view/ci.ts";
 import { Loader } from "../../src/view/load.ts";
 import { summarizeChecks } from "../../src/view/model.ts";
@@ -273,6 +274,47 @@ test("view --once: a session's workers by checkout, with review, checks, state a
   assert.deepEqual(press("escape"), { kind: "quit" });
 });
 
+test("view: a checkout shows the lines it adds and removes since it left the default branch", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  w.git(app, "update-ref", "refs/remotes/origin/main", "HEAD");
+  w.git(app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const feature = join(w.root, "app-feature");
+  w.git(app, "worktree", "add", "-q", "-b", "feat/x", feature);
+  writeFileSync(join(feature, "b.txt"), "line\n".repeat(1200));
+  w.git(feature, "add", ".");
+  w.git(feature, "commit", "-q", "-m", "b");
+  writeFileSync(join(feature, "a.txt"), "b\nc\n");
+  writeFileSync(join(feature, "untracked.txt"), "not counted\n");
+  const lab = w.repo("lab", "git@gitee.com:acme/lab.git");
+  writeFileSync(join(lab, "a.txt"), "z\n");
+  w.job("in-lab", lab, { worker_session: session.sessionId });
+  w.job("in-feature", feature, { worker_session: session.sessionId });
+
+  const shown = await w.view(["--session", session.sessionId]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const line = (text: string) => shown.stdout.split("\n").find((each) => each.includes(text)) ?? "";
+  assert.match(line("app-feature"), /🌿 feat\/x · \+1,202 -1 · [0-9a-f]{8} · 2 个文件未提交$/);
+  assert.match(line("lab 🌿"), /🌿 main · \+1 -1 · [0-9a-f]{8} · 1 个文件未提交$/);
+
+  const reader = new JobReader(w.state, w.home);
+  const scope = async () => ({ session: session.sessionId, blocks: new Set<string>() });
+  const loader = new Loader({ store: w.store, reader, env: w.env, scope, materials: [] });
+  const groups = await loader.local();
+  const deps = { reader, from: null, materialsNamed: false, title: "owner", timeZone: "UTC" };
+  const screen = { width: 100, height: 30, color: true };
+  const page = (ui: Ui) => compose(groups, ui, deps, { ...screen, color: false }).detail.lines.join("\n");
+  let ui = startUi();
+  assert.match(page(ui), /\n改动 \+1,202 -1 · 2 个文件\n自 origin\/main 分叉以来的全部改动，含未提交的修改/);
+  const painted = renderFrame(frameOf(groups, ui, { ...deps, loader }, screen, 0), screen).join("\n");
+  assert.ok(painted.includes("改动 \x1b[32m+1,202\x1b[0m \x1b[31m-1\x1b[0m"), "added is green, removed is red");
+  ui = pressKey(ui, "down", compose(groups, ui, deps, screen)).ui;
+  ui = pressKey(ui, "down", compose(groups, ui, deps, screen)).ui;
+  assert.match(page(ui), /\n改动 \+1 -1 · 1 个文件\n只算未提交的修改/);
+  assert.ok(renderFrame(frameOf(groups, ui, { ...deps, loader }, screen, 0), screen)[1]?.includes("\x1b[32m+1,202"));
+});
+
 test("view: keys, forges and check summaries", () => {
   assert.deepEqual(parseKeys("\x1b[A\x1b[B\x1b[5~j\r\t\x1b[Zq\x1b[99;5u\x01"), [
     "up",
@@ -294,6 +336,13 @@ test("view: keys, forges and check summaries", () => {
     [null, null],
   ];
   for (const [origin, forge] of forges) assert.equal(forgeOf(origin), forge, String(origin));
+  assert.deepEqual(parseShortstat(""), { files: 0, added: 0, deleted: 0 });
+  assert.deepEqual(parseShortstat(" 1 file changed, 1 insertion(+)\n"), { files: 1, added: 1, deleted: 0 });
+  assert.deepEqual(parseShortstat(" 27 files changed, 2103 insertions(+), 101 deletions(-)\n"), {
+    files: 27,
+    added: 2103,
+    deleted: 101,
+  });
   const check = (...states: string[]) =>
     summarizeChecks(states.map((state, index) => ({ name: `c${index}`, state }) as never)).text;
   assert.equal(check("pass", "pass"), "✓ 2/2");

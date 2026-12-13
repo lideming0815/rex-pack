@@ -1,5 +1,6 @@
 // The session panel as lines of text: checkouts and their jobs above, the selected one's pages below.
 import * as fmt from "../ui/format.ts";
+import type { Delta } from "./checkout.ts";
 import {
   type Group,
   type Item,
@@ -70,13 +71,31 @@ function reviewText(group: Group, tick: number, color: boolean): string {
   return `${found.kind} ${github ? "#" : "!"}${found.number} ${state} · ${paint(text, color)}${stale}`;
 }
 
+/** Lines added in green and removed in red, as `+2,103 -101`; a side with nothing is dimmed. */
+export function deltaText(delta: Delta, color: boolean): string {
+  const side = (sign: string, count: number, paint: typeof green) =>
+    (count ? paint : dim)(`${sign}${count.toLocaleString("en-US")}`, color);
+  return `${side("+", delta.added, green)} ${side("-", delta.deleted, red)}`;
+}
+
+/** The delta sits next to the branch, so a narrow panel drops the commit and the dirty count before it. */
 function groupLine(group: Group, frame: Frame, s: Screen): string {
   const c = group.checkout;
-  const dirty = c.dirty ? `${c.dirty} 个文件未提交` : "干净";
-  const git = [c.branch ? `🌿 ${singleLine(c.branch)}` : "游离 HEAD", c.head?.slice(0, 8) ?? "没有提交", dirty];
-  const state = c.state === "missing" ? "目录已不存在" : c.state === "plain" ? "不是 git 仓库" : git.join(" · ");
-  const left = `▾ ${bold(singleLine(c.name), s.color)} ${dim(state, s.color)}`;
-  return spread(left, reviewText(group, frame.tick, s.color), s.width);
+  const faint = (text: string) => dim(text, s.color);
+  const changed = c.delta && (c.delta.added || c.delta.deleted) ? deltaText(c.delta, s.color) : null;
+  const git = [
+    faint(c.branch ? `🌿 ${singleLine(c.branch)}` : "游离 HEAD"),
+    changed,
+    faint(c.head?.slice(0, 8) ?? "没有提交"),
+    faint(c.dirty ? `${c.dirty} 个文件未提交` : "干净"),
+  ].filter(Boolean);
+  const state =
+    c.state === "missing"
+      ? faint("目录已不存在")
+      : c.state === "plain"
+        ? faint("不是 git 仓库")
+        : git.join(faint(" · "));
+  return spread(`▾ ${bold(singleLine(c.name), s.color)} ${state}`, reviewText(group, frame.tick, s.color), s.width);
 }
 
 const ICONS = {

@@ -307,7 +307,8 @@ rex-pack view --materials '.owner-mode/*'             # this Rex session's worke
 **124** if one is still working (just `wait` again).
 
 `view` is a read-only panel of the workers of one Rex session, grouped by the checkout they work in.
-Each checkout shows its branch, commit, uncommitted files, and the open pull or merge request with
+Each checkout shows its branch, the lines it adds and removes since it left `origin`'s default branch
+(uncommitted edits included, untracked files not), its commit, uncommitted files, and the open pull or merge request with
 its checks (`gh` for github.com origins, `glab` for others; it warns when the checks ran on another
 commit than the one on disk). Each worker shows its task, what it is doing or what it handed back,
 and how long it has worked or when it finished. The lower half pages through the selected worker's

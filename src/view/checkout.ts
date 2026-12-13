@@ -11,9 +11,19 @@ export interface Checkout {
   head: string | null;
   dirty: number;
   origin: string | null;
+  delta: Delta | null;
   state: "git" | "plain" | "missing";
 }
 
+/** Lines the checkout adds and removes, committed or not, since it left `base`; from HEAD alone when `base` is null. */
+export interface Delta {
+  added: number;
+  deleted: number;
+  files: number;
+  base: string | null;
+}
+
+const TRUNK = "refs/remotes/origin/HEAD";
 const OUTPUT = { cap: 4 * 1024 * 1024, keep: "head" as const };
 
 /** Where `workdir` belongs, read from git's files without running git. */
@@ -36,9 +46,15 @@ export function parseStatus(stdout: string): Pick<Checkout, "branch" | "head" | 
   };
 }
 
+/** Parses `git diff --shortstat`, which leaves out what is zero and prints nothing when nothing differs. */
+export function parseShortstat(stdout: string): Omit<Delta, "base"> {
+  const count = (unit: string) => Number(new RegExp(`(\\d+) ${unit}`).exec(stdout)?.[1] ?? 0);
+  return { files: count("file"), added: count("insertion"), deleted: count("deletion") };
+}
+
 export async function readCheckout(workdir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Checkout> {
   const place = locate(workdir);
-  const none = { branch: null, head: null, dirty: 0, origin: null };
+  const none = { branch: null, head: null, dirty: 0, origin: null, delta: null };
   if (place.state !== "git") return { ...place, ...none };
   // Without optional locks, a status here never makes a worker's own git command wait on the index.
   const child = { ...cleanGitEnv(env), GIT_OPTIONAL_LOCKS: "0" };
@@ -50,10 +66,25 @@ export async function readCheckout(workdir: string, env: NodeJS.ProcessEnv, sign
       signal,
       output: OUTPUT,
     });
-  const [status, origin] = await Promise.all([
+  const [status, origin, trunk] = await Promise.all([
     git("status", "--porcelain=v2", "--branch"),
     git("config", "--get", "remote.origin.url"),
+    git("rev-parse", "--abbrev-ref", "--verify", "--quiet", TRUNK),
   ]);
+  const base = trunk.code === 0 ? trunk.stdout.trim() || null : null;
+  // ponytail: git counts tracked files only, so a new file adds nothing until it is added; read those to count them.
+  const diff = await git(
+    "diff",
+    "--shortstat",
+    "--no-ext-diff",
+    "--no-textconv",
+    ...(base ? ["--merge-base", TRUNK] : ["HEAD"]),
+  );
   const parsed = status.code === 0 ? parseStatus(status.stdout) : none;
-  return { ...place, ...parsed, origin: origin.code === 0 ? origin.stdout.trim() || null : null };
+  return {
+    ...place,
+    ...parsed,
+    origin: origin.code === 0 ? origin.stdout.trim() || null : null,
+    delta: diff.code === 0 ? { ...parseShortstat(diff.stdout), base } : null,
+  };
 }
