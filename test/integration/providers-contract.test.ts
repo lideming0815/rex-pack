@@ -1606,6 +1606,36 @@ test("agy: its ask_question form is raised as a question; any other form is decl
   }
 });
 
+test(
+  "agy: input steered into a running turn joins it, and the turn ends once, after the last input",
+  opts,
+  async (t) => {
+    const h = harness(t, "agy", { name: "agy-steer", prompts: ["start"] });
+    await h.session.open();
+    const turn = await h.start("start");
+    for (const input of ["more", "last"]) {
+      await h.session.steer?.(turn, input, randomUUID());
+      assert.equal(h.ended(turn), undefined, `the turn outlives the prompt "${input}" took over from`);
+    }
+    assert.equal((await until(() => h.ended(turn), "turn.ended after both steers"))?.status, "completed");
+    const said = h.events.flatMap((e) => (e.type === "text.delta" ? [e.text] : [])).join("");
+    assert.equal(said, "working;more;last;");
+    assert.equal(h.events.filter((e) => e.type === "turn.ended").length, 1);
+    const late = h.session.steer?.(turn, "late", randomUUID()) ?? Promise.resolve();
+    await assert.rejects(late, SteerRefused);
+  },
+);
+
+test("agy: input it refuses mid-turn is SteerRefused and the turn goes on", opts, async (t) => {
+  const h = harness(t, "agy", { name: "agy-steer-refused", prompts: ["start"] });
+  await h.session.open();
+  const turn = await h.start("start");
+  const steered = h.session.steer?.(turn, "more", randomUUID()) ?? Promise.resolve();
+  await assert.rejects(steered, (e) => e instanceof SteerRefused && /waiting for a permission/.test(e.message));
+  assert.equal((await until(() => h.ended(turn), "turn.ended"))?.status, "completed");
+  assert.equal(h.events.filter((e) => e.type === "turn.ended").length, 1);
+});
+
 test("agy: missing additionalDirectories capability fails session open with an update/pane hint", opts, async (t) => {
   const h = harness(t, "agy", { name: "agy-no-add-dir", prompts: [] });
   await assert.rejects(h.session.open(), {

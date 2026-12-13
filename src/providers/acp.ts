@@ -3,7 +3,13 @@ import { z } from "zod";
 import type { Approvals } from "../protocol/common.ts";
 import type { HostSpec } from "../protocol/host.ts";
 import type { Capabilities, Failure, ProviderSession, SessionEvent, SessionHooks } from "../protocol/session.ts";
-import { sanitizeToolOptionalFields, type ToolKind, type ToolProgress, transportFailure } from "../protocol/session.ts";
+import {
+  SteerRefused,
+  sanitizeToolOptionalFields,
+  type ToolKind,
+  type ToolProgress,
+  transportFailure,
+} from "../protocol/session.ts";
 import { canonicalPath, inside } from "../sys/fs.ts";
 import { gitRepoRoot } from "../sys/process.ts";
 import { formQuestions, formSchema } from "./acp-questions.ts";
@@ -20,6 +26,7 @@ export interface AcpAgent {
   signInHint?: string; // Appended to the sign-in failure's message.
   addJobDirectory?: true | { required: string };
   splitModelEffort?: boolean;
+  steersByPrompt?: boolean; // A prompt sent during a turn joins it.
   questionTool?: string; // The tool whose form elicitations are questions. Any other form is declined.
   approvalModes?: Partial<Record<Approvals, string>>;
   modeUnavailableHint?: string; // Appended when the approvals mode cannot be selected.
@@ -73,7 +80,10 @@ const EFFORT_SUFFIXES = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 /** What a call's updates said, so a permission request that sends only the ID can be shown. */
 type Calls = Map<string, { call: ToolCall; payload: ToolEventPayload }>;
-type ActiveTurn = { id: string; cancel: AbortController; finished: Promise<void>; message: string; tools: Calls };
+type Steer = { prompt: Promise<unknown>; taken: PromiseWithResolvers<void> };
+type ActiveTurn = { id: string; cancel: AbortController; finished: Promise<void>; message: string; tools: Calls } & {
+  steer?: Steer;
+};
 
 const int = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : undefined);
 const records = (value: unknown) => (Array.isArray(value) ? value.map(asRecord) : []);
@@ -190,6 +200,7 @@ export class AcpSession implements ProviderSession {
   private sessionId: string | undefined;
   private active: ActiveTurn | undefined;
   private closing: Promise<void> | undefined;
+  readonly steer?: NonNullable<ProviderSession["steer"]>;
   readonly capabilities: Capabilities = { approvals: true, questions: false, interrupt: true, modelList: "none" };
 
   constructor(spec: SessionSpec, hooks: SessionHooks, agent: AcpAgent) {
@@ -197,6 +208,7 @@ export class AcpSession implements ProviderSession {
     this.hooks = hooks;
     this.agent = agent;
     this.capabilities.questions = !!agent.questionTool;
+    if (agent.steersByPrompt) this.steer = (id, text) => this.steerByPrompt(id, text);
   }
 
   private classify(error: unknown, fallback: Failure["class"] = "provider"): Failure {
@@ -342,6 +354,24 @@ export class AcpSession implements ProviderSession {
     return { nativeTurnId: active.id, effective: {}, confirmed: false };
   }
 
+  // PROTOCOL: agy 1.5.30 answers the running prompt with end_turn the moment it takes a newer one into the
+  // same turn, and the newest prompt's answer then ends the turn. It refuses the newer prompt with an RPC
+  // error, leaving the turn alone, while a permission or question is open.
+  private async steerByPrompt(nativeTurnId: string, text: string): Promise<void> {
+    const turn = this.active;
+    const open = turn?.id === nativeTurnId && !turn.cancel.signal.aborted && !turn.steer;
+    if (!open || !this.proc?.usable) throw new SteerRefused("ACP turn can't take input now; wait for it to end");
+    const params = { sessionId: this.sessionId, prompt: [{ type: "text", text }] };
+    const steer: Steer = { prompt: this.proc.rpc.call("session/prompt", params, null), taken: Promise.withResolvers() };
+    turn.steer = steer;
+    steer.prompt.catch((error: unknown) => {
+      if (turn.steer !== steer) return;
+      delete turn.steer;
+      steer.taken.reject(error instanceof RpcError ? new SteerRefused(error.message) : error);
+    });
+    await steer.taken.promise;
+  }
+
   async interrupt(): Promise<void> {
     const turn = this.active;
     if (turn && !turn.cancel.signal.aborted) {
@@ -361,6 +391,12 @@ export class AcpSession implements ProviderSession {
     let stopReason = "failed";
     try {
       ({ stopReason } = checked(stopReasonSchema, await prompt, "session/prompt", "ACP"));
+      const { steer } = turn;
+      if (steer && stopReason === "end_turn") {
+        delete turn.steer;
+        steer.taken.resolve();
+        return this.finishTurn(turn, steer.prompt);
+      }
       const message = STOP_MESSAGES[stopReason] ?? `ACP stopped the turn (${stopReason})`;
       if (stopReason !== "end_turn" && stopReason !== "cancelled") {
         failure = { class: "provider", message, code: stopReason, retryable: false };
@@ -370,6 +406,7 @@ export class AcpSession implements ProviderSession {
     }
     const status = failure ? "failed" : stopReason === "end_turn" ? "completed" : "interrupted";
     if (this.active !== turn) return;
+    turn.steer?.taken.reject(new Error("the turn ended before ACP took the input"));
     this.flushMessage(turn);
     this.active = undefined;
     this.hooks.emit({ type: "turn.ended", nativeTurnId: turn.id, status, ...(failure && { failure }) });

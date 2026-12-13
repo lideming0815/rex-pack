@@ -317,7 +317,7 @@ with a symbol.
    that work away. For a follow-up instead, `$RP send JOB "…"` then `wait`. `$RP cancel JOB`
    just closes a pane.
 
-   **Steer or wait.** A `send` while a claude, codex, or muse worker is mid-turn adds to the
+   **Steer or wait.** A `send` while a claude, codex, muse, or agy worker is mid-turn adds to the
    current turn instead of starting a new one. The receipt has `"steered": true`; keep waiting on
    the same job.
    - Steer only to correct course: a wrong file, a changed constraint, "stop doing X". For new
@@ -326,6 +326,7 @@ with a symbol.
    - A refused `send` (Grok, OpenCode, pane workers, a turn typed in the pane, a turn still
      starting, a turn being interrupted) took nothing. Wait for the turn to end, then send again.
    - "can't tell whether turn N got this input": don't resend. Wait, then read the report.
+   - agy takes no input while it waits for a permission or an answer; settle that request first.
    - Muse confirms at its next model step, so a steering `send` can take up to 15 s.
    - A `send` that arrives after the turn ended starts a new turn.
 

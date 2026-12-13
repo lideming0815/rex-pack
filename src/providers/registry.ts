@@ -58,6 +58,7 @@ export const agyAcp: AcpAgent = {
   hasProjectCode: hasAgyProjectConfig,
   reportWriteTools: ["write_file", "edit_file"],
   questionTool: "ask_question",
+  steersByPrompt: true,
   reportWriteTarget: (input) => (typeof input.Path === "string" ? input.Path : undefined),
 };
 

@@ -289,7 +289,26 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.sessionId, sessionId);
       const [{ type, text }] = params.prompt;
       assert.equal(type, "text");
+      const runningId = promptId;
       promptId = id;
+      if (mode.startsWith("agy-steer")) {
+        // PROTOCOL: agy 1.5.30 ends the running prompt at once when it takes another into the same turn. While a
+        // person is being asked something it refuses the new prompt and leaves the running one alone.
+        if (text === "start") chunk("working;");
+        else if (mode === "agy-steer-refused") {
+          send({ id, error: { code: -32603, message: "the running prompt is waiting for a permission" } });
+          promptId = runningId;
+          chunk("as planned");
+          finish();
+        } else {
+          send({ id: runningId, result: { stopReason: "end_turn" } });
+          setTimeout(() => {
+            chunk(`${text};`);
+            if (text === "last") finish();
+          }, 200);
+        }
+        break;
+      }
       if (agy) {
         if (mode === "agy-exit") process.exit(19);
         if (text === "cancel") {

@@ -290,7 +290,8 @@ const TOOLS: readonly ToolDef[] = [
   defineTool({
     name: "send",
     title: "Send a follow-up",
-    description: "A follow-up prompt to an idle worker, or text added to a running claude/codex/muse turn (steered).",
+    description:
+      "A follow-up prompt to an idle worker, or text added to a running claude/codex/muse/agy turn (steered).",
     input: () => strict({ job: text, text }),
     run: (v, c) =>
       withCtx(c.caller, async (ctx) => {

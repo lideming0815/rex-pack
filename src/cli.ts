@@ -51,7 +51,7 @@ const HELP_DOC: HelpDoc = {
         ),
         cmd("status", "JOB [--events]", "Job record and live status, or the structured transcript."),
         cmd("result", "JOB [--keep]", "Worker's complete report (Markdown). Closes pane unless --keep."),
-        cmd("send", "JOB TEXT", "Follow up with an idle worker, or steer a running claude/codex/muse turn."),
+        cmd("send", "JOB TEXT", "Follow up with an idle worker, or steer a running claude/codex/muse/agy turn."),
       ],
     },
     {
