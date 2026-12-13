@@ -1231,6 +1231,63 @@ test("codex: a requested service tier is verified on open and reported on turn e
   assert.equal(end?.speed, "priority");
 });
 
+const asyncQuestion = {
+  delivery: "async",
+  questions: [{ title: "Which file?", options: ["A", "B"] }, { title: "Why?" }],
+};
+
+test(
+  "codex: a question asked while it keeps working is raised, and the answer joins the same turn",
+  opts,
+  async (t) => {
+    const scenario: Scenario = {
+      name: "async-question",
+      prompts: ["fixture"],
+      decide: async () => ({ kind: "answer", answers: { q1: "A", q2: "Smaller" } }),
+      codex: {
+        asked: asyncQuestion,
+        steerText: "Answers to your questions:\n\nWhich file?\nA\n\nWhy?\nSmaller",
+      },
+    };
+    const h = harness(t, "codex", scenario);
+    await h.session.open();
+    const { ids, ends } = await run(h, scenario);
+    assert.equal(ends[0]?.status, "completed");
+    assert.ok(
+      h.events.some((e) => e.type === "message" && /Which file/.test(e.text)),
+      "the message still shows",
+    );
+    assert.equal(h.drafts.length, 1);
+    const [draft] = h.drafts;
+    assert.deepEqual([draft?.kind, draft?.blocking, draft?.nativeTurnId], ["question", true, ids[0]]);
+    assert.deepEqual(draft?.questions, [
+      { id: "q1", text: "Which file?", options: ["A", "B"], secret: false },
+      { id: "q2", text: "Why?", secret: false },
+    ]);
+  },
+);
+
+test("codex: an answer Codex refuses to take is reported in the pane", opts, async (t) => {
+  const scenario: Scenario = {
+    name: "steer-refused",
+    prompts: ["fixture"],
+    settle: false,
+    decide: async () => ({ kind: "answer", answers: { q1: "A", q2: "Smaller" } }),
+    codex: {
+      asked: asyncQuestion,
+      steerText: "Answers to your questions:\n\nWhich file?\nA\n\nWhy?\nSmaller",
+    },
+  };
+  const h = harness(t, "codex", scenario);
+  await h.session.open();
+  await run(h, scenario);
+  const notice = await until(
+    () => h.events.find((e) => e.type === "notice" && /did not take the answer/.test(e.text)),
+    "the refused answer's notice",
+  );
+  assert.ok(notice);
+});
+
 test("codex: archive sends thread/archive for the session's own thread", opts, async (t) => {
   const scenario: Scenario = { name: "immediate", prompts: ["fixture"] };
   const h = harness(t, "codex", scenario);

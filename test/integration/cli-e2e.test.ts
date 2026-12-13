@@ -517,7 +517,7 @@ test("wait exit codes: 11 failed, 12 waiting on a usage limit, 124 still running
   await until(() => (processGone(w.panePid(boom.block_id)) ? true : undefined), "closed host exit");
 });
 
-test("approve, deny, and answer refuse with the pane fallback, which resolves requests (wait exits 10)", async (t) => {
+test("approve and deny refuse with the pane fallback, which resolves them; answer reaches the worker (wait exits 10)", async (t) => {
   const question = { questions: [{ question: "Which branch?", header: "Branch", options: [{ label: "main" }] }] };
   const w = world(t, {
     turns: [bash("ls"), bash("rm -rf build"), { tool: { name: "AskUserQuestion", input: question } }],
@@ -532,7 +532,7 @@ test("approve, deny, and answer refuse with the pane fallback, which resolves re
     assert.equal((await w.cli(["status", job.id])).json.requests[0].id, request.id);
     return request;
   };
-  // No provider takes decisions over the host socket: each command names the pane instead.
+  // No provider takes approvals over the host socket: each command names the pane instead.
   const refused = async (args: string[]) => {
     const run = await w.cli(args);
     assert.equal(run.code, 2, run.stdout);
@@ -561,11 +561,16 @@ test("approve, deny, and answer refuse with the pane fallback, which resolves re
   await w.cli(["send", job.id, "ask me"]);
   const asked = await pending("question");
   assert.equal(asked.questions[0].text, "Which branch?");
-  await refused(["answer", job.id, asked.id, "main"]);
   const misuse = await w.cli(["answer", job.id, asked.id, "--message", "x"]);
   assert.match(misuse.stderr, /invalid options for answer/);
-  inPane("main please");
+  await refused(["approve", job.id, asked.id]);
+  const answered = await w.cli(["answer", job.id, asked.id, "main please"]);
+  assert.equal(answered.code, 0, answered.stderr);
+  assert.doesNotMatch(answered.stdout, /main please/);
   await w.wait(job.id);
+  const again = await w.cli(["answer", job.id, asked.id, "other"]);
+  assert.equal(again.code, 2, again.stdout);
+  assert.match(again.stderr, /already resolved by cli/);
 
   const decisions = w.claude.decisions().map((d: Json) => d.decision.response);
   assert.deepEqual(

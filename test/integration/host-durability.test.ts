@@ -1170,6 +1170,31 @@ const visibleLines = (text: string) =>
     .split(/\r?\n|\r/)
     .filter((line) => line.trim() !== "");
 
+test("a question is answered from outside the pane unless one of its answers is secret", async (t) => {
+  const ask = (nativeId: string, secret: boolean): FakeRequest => ({
+    nativeId,
+    method: "item/tool/requestUserInput",
+    kind: "question",
+    blocking: true,
+    title: "Settings",
+    questions: [{ id: "q1", text: "Which one?", secret }],
+  });
+  const f = hostJob(t, { turns: [{ requests: [ask("open", false), ask("hidden", true)], report: "{answers}" }] });
+  assert.equal((await f.launch()).ok, true);
+  const row = await f.send();
+  const opened = (n: number) => until(() => ofType(f.events(), "request.opened")[n]?.request);
+  const answer = (id: string, seq: number) =>
+    f.transport.respond(row, id, { kind: "answer", answers: { q1: "teal" } }, seq);
+  const first = await opened(0);
+  await answer(first.id, first.seq);
+  const second = await opened(1);
+  await assert.rejects(answer(second.id, second.seq), /answer it in the worker pane/);
+  assert.deepEqual(
+    ofType(f.events(), "request.resolved").map((event) => [event.id, event.by, event.outcome]),
+    [[first.id, "cli", "answer"]],
+  );
+});
+
 test("PTY: a question with a secret answer, then an approval with y; the secret is never echoed", async (t) => {
   if (!HAS_PTY) return t.skip("Python 3 PTY unavailable");
   const question = {

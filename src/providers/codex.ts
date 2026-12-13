@@ -5,7 +5,7 @@ import type * as Session from "../protocol/session.ts";
 import { Failure, STEER_DEADLINE_MS, SteerRefused, sanitizeToolOptionalFields } from "../protocol/session.ts";
 import { UNSAFE_NAME_RE } from "../ui/format.ts";
 import { codexPolicy } from "./codex-policy.ts";
-import { type ApprovalMethod, isApprovalMethod, mcpElicitation, planRequest } from "./codex-requests.ts";
+import { type ApprovalMethod, isApprovalMethod, mcpElicitation, planRequest, raiseAsync } from "./codex-requests.ts";
 import { classifyCodexError } from "./errors.ts";
 import { RpcError, type RpcId, RpcTransportError } from "./jsonrpc.ts";
 import { parseResetTime } from "./reset-time.ts";
@@ -503,6 +503,8 @@ class CodexSession implements Session.ProviderSession {
       });
   }
   private emitItem(nativeTurnId: string, started: boolean, item: ToolItem): void {
+    const steer = (input: string) => this.steer(nativeTurnId, input, "");
+    if (!started) raiseAsync(this.hooks, nativeTurnId, item, steer);
     const message = item.type === "agentMessage" && !started ? text.parse(item.text) : undefined;
     if (message !== undefined) this.hooks.emit({ type: "message", nativeTurnId, text: message });
     const title = this.toolTitle(started, item);

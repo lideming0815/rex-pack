@@ -468,7 +468,7 @@ test("resume (heartbeats with progressToken 0) and recover take over hosts kille
   assert.match(textOf(await s.call("result", { job: second.id })), /second resumed/);
 });
 
-test("approve, deny, and answer refuse with the pane fallback and leave each request pending", async (t) => {
+test("approve and deny refuse with the pane fallback and leave the request pending; answer reaches the worker", async (t) => {
   const w = world(t, [bash("ls")]);
   const question = { questions: [{ question: "Which branch?", header: "Branch", options: [{ label: "main" }] }] };
   const fakes = [
@@ -506,8 +506,6 @@ test("approve, deny, and answer refuse with the pane fallback and leave each req
 
   const asked = await blockedOn("asker", "question");
   const q = { job: asked.job.id, request: asked.request.id };
-  refused(await s.call("answer", { ...q, text: "private answer" }), "private answer");
-  await stillPending(asked.job.id, asked.request.id);
   // The strict schema refuses before any handler runs: no pane fallback, nothing echoed.
   for (const [args, message] of [
     [{ ...q }, /exactly one of text or answers/],
@@ -521,6 +519,13 @@ test("approve, deny, and answer refuse with the pane fallback and leave each req
   }
   await stillPending(asked.job.id, asked.request.id);
   for (const fake of fakes) assert.deepEqual(fake.decisions(), [], "no decision reached a provider");
+  const answered = await s.call("answer", { ...q, text: "private answer" });
+  assert.notEqual(answered.isError, true, textOf(answered));
+  assert.doesNotMatch(JSON.stringify(answered), /private answer/);
+  const ended = await s.ok("wait", { jobs: [asked.job.id], timeout: "20s" });
+  assert.deepEqual([ended.jobs[0].status, ended.jobs[0].turn], ["no_result", 1], "the same turn went on and ended");
+  const [decision] = fakes[1]?.decisions() ?? [];
+  assert.equal((decision as Json).decision.response.updatedInput.answers["Which branch?"], "private answer");
 });
 
 test("cancel writes the stop record and closes the pane; the job ends cancelled", async (t) => {

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Approvals, Config } from "./config.ts";
 import { readStopIntent, type StopIntent, takeJobLock, writeStopIntent } from "./host/state.ts";
-import { resultPath, screenPath } from "./jobfiles.ts";
+import { questionRule, resultPath, screenPath } from "./jobfiles.ts";
 import type { HostSpec, InterruptionReason, LogEvent, PendingRequest } from "./protocol/host.ts";
 import type { Failure } from "./protocol/session.ts";
 import { evaluateResume, type ResumeDecision } from "./resume.ts";
@@ -488,7 +488,7 @@ export function defaultStateDir(): string {
 
 export function renderBrief(
   task: string,
-  job: Pick<Job, "id" | "workdir" | "job_dir" | "branch">,
+  job: Pick<Job, "id" | "workdir" | "job_dir" | "branch" | "transport">,
   includeModelLine: boolean,
 ) {
   const modelInstruction = includeModelLine
@@ -528,7 +528,8 @@ is the only thing returned to the requester; your terminal screen is not.${model
 - Stay within the task and the directory above. Do not touch other repositories.
 ${place}
 - Do not rename the Rex session or tab.
-- Write the report file last, then end your turn without asking follow-up questions.
+${questionRule(job)}
+- Write the report file last, then end your turn.
 `;
 }
 

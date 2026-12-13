@@ -1,6 +1,6 @@
 // Codex app-server requests: what to ask a person and how to answer. Matching and policy logging stay in codex.ts.
 import { z } from "zod";
-import type { ApprovalPersist, Decision, RequestDraft } from "../protocol/session.ts";
+import type { ApprovalPersist, Decision, RequestDraft, SessionHooks } from "../protocol/session.ts";
 
 const text = z.string();
 const optionalText = text.nullish();
@@ -8,6 +8,8 @@ const object = z.record(text, z.unknown());
 const id = text.min(1);
 const label = z.object({ label: text });
 const questionSchema = z.object({ id, question: text, isSecret: z.boolean(), options: z.array(label).nullish() });
+const asyncQuestion = z.object({ title: id, options: z.array(text).nullish() });
+const asyncAsk = z.object({ id, delivery: z.literal("async"), questions: z.array(asyncQuestion).min(1) });
 const scopeFields = z.object({ network: object.nullish(), fileSystem: object.nullish() });
 const formShape = { type: z.literal("object"), properties: z.strictObject({}) };
 const emptyForm = z.strictObject({ ...formShape, required: z.tuple([]).nullish(), $schema: optionalText });
@@ -127,5 +129,35 @@ export function planRequest(
     const answers = d.kind === "answer" ? d.answers : {};
     const answered = questions.filter((q) => Object.hasOwn(answers, q.id));
     return { answers: Object.fromEntries(answered.map((q) => [q.id, { answers: [answers[q.id]] }])) };
+  });
+}
+
+/**
+ * PROTOCOL: Codex can ask in a completed message (`delivery: "async"`) and keep its turn running. There is no
+ * RPC to reply to: the answer joins the turn as input. Does nothing for any other item.
+ */
+export function raiseAsync(
+  hooks: SessionHooks,
+  nativeTurnId: string,
+  item: unknown,
+  steer: (input: string) => Promise<void>,
+): void {
+  const asked = asyncAsk.safeParse(item).data;
+  if (!asked) return;
+  const questions = asked.questions.map(({ title, options }, at) =>
+    Object.assign({ id: `q${at + 1}`, text: title, secret: false }, options?.length ? { options } : {}),
+  );
+  const details = { kind: "question", blocking: true, title: "Codex needs input", questions } as const;
+  const draft = { nativeId: `message:${asked.id}`, method: "item/agentMessage", nativeTurnId, ...details };
+  const deliver = async () => {
+    const decision = await hooks.request(draft, new AbortController().signal);
+    if (decision.kind !== "answer") return;
+    const answered = questions.filter((q) => Object.hasOwn(decision.answers, q.id));
+    const lines = answered.map((q) => `${q.text}\n${decision.answers[q.id]}`);
+    await steer(["Answers to your questions:", ...lines].join("\n\n"));
+  };
+  deliver().catch((error: unknown) => {
+    const why = error instanceof Error ? error.message : "unknown error";
+    hooks.emit({ type: "notice", text: `Codex did not take the answer: ${why}` });
   });
 }

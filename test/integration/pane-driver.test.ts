@@ -493,6 +493,36 @@ suite("pane driver", { concurrency: 4 }, () => {
     }
   });
 
+  test("a follow-up sets the last report aside, so a turn that writes none is no_result", async (t) => {
+    const r = rig(t);
+    const j = r.newJob("agy");
+    assert.equal((await r.launch(j)).ok, true);
+    const store = new Store(":memory:");
+    t.after(() => store.close());
+    store.insert(j.job);
+    const ctx = { store, rex: r.rexFor(), stateDir: r.root, parentBlock: j.job.parent_block, config: {} };
+    const turn = async (text: string, followUp: boolean) => {
+      const sent = await r.transport.submit(ctx, store.get(j.job.id), text, null, followUp);
+      return { sent, outcome: await r.transport.wait(sent, { timeoutMs: 10_000 }) };
+    };
+    assert.equal((await turn("report", false)).outcome.status, "done");
+    const second = await turn("noreport", true);
+    assert.equal(second.outcome.status, "no_result", second.outcome.detail);
+    assert.equal(r.transport.report(second.sent), null, "the last turn's report is not this turn's");
+    assert.equal(readFileSync(join(j.job.job_dir, "result-1.md"), "utf8"), "REPORT\n");
+    assert.equal((await turn("report", true)).outcome.status, "done");
+    assert.equal((await turn("noreport", true)).outcome.status, "no_result");
+    assert.ok(existsSync(join(j.job.job_dir, "result-2.md")));
+
+    writeFileSync(join(j.job.job_dir, "result.md"), "KEPT\n");
+    r.fake.setStatus(j.job.block_id!, [{ app: "antigravity", state: "working", updated_at: new Date().toISOString() }]);
+    await assert.rejects(
+      r.transport.submit(ctx, store.get(j.job.id), "too early", null, true),
+      /the worker is working/,
+    );
+    assert.equal(r.transport.report(second.sent), "KEPT\n", "a refused follow-up puts the report back");
+  });
+
   test("startup waits for the ready footer before anything is typed", async (t) => {
     const r = rig(t);
     const j = r.newJob("agy", { footerDelayMs: 1200 });

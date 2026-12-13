@@ -176,6 +176,16 @@ for await (const line of lines) {
             ...(spec.settings ?? []).map((settings: unknown) => notify("thread/settings/updated", settings)),
           );
           break;
+        case "async-question":
+        case "steer-refused":
+          write(
+            started,
+            notify("item/completed", {
+              ...context,
+              item: { type: "agentMessage", id: "ask", text: "Which file?\n- A\n- B", ...spec.asked },
+            }),
+          );
+          break;
         case "withdraw":
           write(
             started,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LegacyHostError } from "../host/state.ts";
-import { briefPath, resultPath, saveScreen, screenPath } from "../jobfiles.ts";
+import { briefPath, resultPath, saveScreen, screenPath, setAsideReport } from "../jobfiles.ts";
 import {
   type Clock,
   type Ctx,
@@ -169,10 +169,14 @@ export class PaneTransport {
     }
     const mine = { turn: pending.turn, maxSeq: Number.MAX_SAFE_INTEGER, pendingCommandId: commandId };
     let sentAt: number;
+    const restoreReport = setAsideReport(job);
     try {
       ({ sentAt } = await this.send(pending, text));
     } catch (error) {
-      if (!enterMayHaveLanded(error)) ctx.store.updateIf(job.id, mine, { pending_command_id: prevPending });
+      if (!enterMayHaveLanded(error)) {
+        restoreReport();
+        ctx.store.updateIf(job.id, mine, { pending_command_id: prevPending });
+      }
       throw error;
     }
     const sent = ctx.store.updateIf(

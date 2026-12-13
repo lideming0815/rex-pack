@@ -181,7 +181,8 @@ class Host {
       case "send":
         return this.send(op);
       case "respond":
-        if (!this.spec.cliDecisions) throw new Error("answer it in the worker pane");
+        if (!this.spec.cliDecisions && !this.requests.isAnswer(op.id, op.decision))
+          throw new Error("answer it in the worker pane");
         if (this.stopping) throw new Error("host is stopping");
         return this.requests.decide(op.id, op.seq, op.decision, "cli");
       case "interrupt":

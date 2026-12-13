@@ -65,6 +65,13 @@ export class Requests {
     return [...this.pending].some((e) => (turn === undefined || e.turn === turn) && (!blocking || e.visible?.blocking));
   }
 
+  /** Whether `decision` only answers a question, which grants nothing. Secret answers stay in the pane. */
+  isAnswer(id: string, decision: Decision): boolean {
+    const request = this.shown.get(id)?.visible;
+    const open = !request || (request.kind === "question" && !request.questions?.some(({ secret }) => secret));
+    return decision.kind === "answer" && open;
+  }
+
   /** Settle every pending request matching `which` (all when omitted). */
   cancel(by: Source, which: (e: { turn: number | null; nativeId: string }) => boolean = () => true, withdrawn = false) {
     for (const entry of this.pending) {

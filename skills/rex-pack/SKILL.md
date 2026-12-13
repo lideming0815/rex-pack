@@ -385,7 +385,10 @@ exit 11, instead of waiting); "don't restart it if it crashes" means
   `--persist` (`session` or `always`) works only when the pending request advertises that scope
   in its `persist` list (such as Codex Computer Use app access) and the user explicitly asks for
   it.
-  Some Codex denials carry no reason text. If rex-pack says `answer it in the worker pane`,
+  `answer` works for every question a structured worker asks, unless one of its answers is secret.
+  Codex keeps working after it asks, so answer before its turn ends; the turn's end withdraws the question.
+  Approvals stay in the pane: `approve` and `deny` report `answer it in the worker pane`.
+  Some Codex denials carry no reason text. When rex-pack says that,
   ask the user to use the pane controls. For an approval, enter `y` to approve once, `s` (this
   session) or `a` (always) when offered, or `n` to decline.
   For a question, type the answer and press Enter. For multiple questions, answer each in order.
@@ -491,7 +494,9 @@ Prune never removes running or blocked jobs, open panes, or worktrees `cleanup` 
 prints that the state is large, mention it to the user; don't prune on your own.
 
 Job files live in `~/.local/state/rex-pack/jobs/<id>/` (`brief.md`, `result.md`, `screen.txt`,
-`launch.log`); metadata is in `jobs.sqlite` beside them. Settings are in
+`launch.log`); metadata is in `jobs.sqlite` beside them. A follow-up never replaces an earlier report:
+pane jobs rename it to `result-1.md`, `result-2.md` and so on, and structured jobs keep
+`~/.local/state/rex-pack/hosts/<id>/turns/<turn>/result.md`. Settings are in
 `~/.config/rex-pack/config.json` (`$RP config` shows it). Playbooks are in `~/.config/rex-pack/playbooks/`.
 
 ## Update the agent CLIs

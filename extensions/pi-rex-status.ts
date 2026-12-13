@@ -12,6 +12,7 @@ const b64 = (s: string) => Buffer.from(s.replace(/[\u0000-\u001f\u007f-\u009f]/g
 
 export default function (pi: PiApi) {
   let tui = false;
+  let resting = "idle"; // What to show again when a dialog closes.
   const report = (state: string, extra = "") => {
     if (tui) process.stdout.write(`\x1b]7501;state=${state}:app=pi${extra}\x1b\\`);
   };
@@ -20,10 +21,10 @@ export default function (pi: PiApi) {
     tui = ctx.mode === "tui";
     report("idle");
   });
-  pi.on("agent_start", () => report("working"));
+  pi.on("agent_start", () => report((resting = "working")));
   pi.on("ui_prompt_start", (e) => report("blocked", `:kind=question${e?.title ? `:msg=${b64(String(e.title))}` : ""}`));
-  pi.on("ui_prompt_end", () => report("working"));
+  pi.on("ui_prompt_end", () => report(resting));
   // agent_settled is Pi's final-idle signal (agent_end can still be followed by retries).
-  pi.on("agent_settled", (e) => report(e?.aborted ? "idle" : "done"));
+  pi.on("agent_settled", (e) => report((resting = e?.aborted ? "idle" : "done")));
   pi.on("session_shutdown", () => report("idle"));
 }
