@@ -10,7 +10,7 @@ import { type Failure, SteerRefused, sanitizeToolOptionalFields } from "../proto
 import { type GroupIdentity, processInfo, reapGroup } from "../sys/process.ts";
 import { checkClaudeAccount, claudeAccountFingerprint, claudeEnvironment } from "./claude-auth.ts";
 import * as frames from "./claude-frames.ts";
-import { assertClaudeWritableSettings, checkLoadedClaudeSettings } from "./claude-settings.ts";
+import { checkLoadedClaudeSettings, needsClaudeWriteGuard } from "./claude-settings.ts";
 import { classifyClaudeFailure, missingClaudeSdk, ProviderFailure } from "./errors.ts";
 import { allowsClaudeReportWrite, asRecord, logReportWrite } from "./shared.ts";
 
@@ -169,7 +169,10 @@ export class ClaudeSession implements P.ProviderSession {
       options.sandbox = { enabled: false };
     }
     Object.assign(options, resume ? { resume: resume.nativeSessionId } : { sessionId });
-    Object.assign(options, runModel !== null ? { model: runModel } : {}, this.fast ? { settings: fastMode } : {});
+    if (runModel !== null) options.model = runModel;
+    const guard = needsClaudeWriteGuard(this.spec, env);
+    if (guard) options.settings = { ...fastMode, permissions: { blockWritesOutsideWorkingDirectories: true } };
+    else if (this.fast) options.settings = fastMode;
     Object.assign(options, { abortController: this.abort, includePartialMessages: true, canUseTool: this.canUseTool });
     options.spawnClaudeCodeProcess = (spawnOptions) => this.spawnClaude(spawnOptions);
     const query = sdkQuery({ prompt: this.promptStream(), options });
@@ -182,7 +185,7 @@ export class ClaudeSession implements P.ProviderSession {
     // SAFETY: the child can load remote managed policy that was not on disk before spawn, so the settings
     // Claude actually loaded are checked again. An SDK that cannot report them is refused.
     const settings = query.getSettings?.().catch(() => undefined) ?? Promise.resolve(undefined);
-    const unsafe = checkLoadedClaudeSettings(this.spec, env, await Promise.race([settings, failed]));
+    const unsafe = checkLoadedClaudeSettings(this.spec, env, await Promise.race([settings, failed]), guard);
     if (unsafe === undefined) throw unverifiedSettings();
     if (unsafe) throw new ProviderFailure(unsafe);
     // supportedModels() is advisory. The provider gets the requested model even on a miss.
@@ -437,12 +440,6 @@ export class ClaudeSession implements P.ProviderSession {
   private spawnClaude(options: Sdk.SpawnOptions): Sdk.SpawnedProcess {
     if (this.closed || this.group) throw new Error("Claude subprocess cannot be started.");
     const { command, args, env, signal, cwd = this.spec.workdir } = options;
-    try {
-      assertClaudeWritableSettings(this.spec, cwd, env);
-    } catch (error) {
-      if (error instanceof ProviderFailure) this.failStream(error);
-      throw error;
-    }
     const child = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stderr.resume(); // drained, so settings or secrets never reach structured events
     child.on("exit", (code, exitSignal) => {

@@ -100,7 +100,7 @@ function editWritePattern(rule: unknown, home: string, base: string, cwd: string
   const match = /^(Edit|Write|NotebookEdit|MultiEdit)(?:\(([\s\S]*)\))?$/.exec(rule.trim());
   if (!match) return null;
   const [, tool, path] = match;
-  if (path === undefined || path === "*") return "/";
+  if (path === undefined || path === "*") return "*";
   // Only Edit rules match specific paths across the file-writing tools.
   if (tool !== "Edit" || !path || path.startsWith("!")) return null;
   if (path.startsWith("//")) return resolve("/", path.slice(2));
@@ -132,9 +132,10 @@ function checkClaudeWritableSettings(
   spec: Pick<HostSpec, "stateDir" | "hostDir" | "workdir" | "approvals">,
   home: string,
   files: readonly SettingsFile[],
-): Failure | null {
+): Failure | "needsWriteGuard" | null {
   const state = realpathSync(spec.stateDir);
   const host = realpathSync(spec.hostDir);
+  let needsGuard = false;
   for (const file of files) {
     let settings: Record<string, unknown>;
     try {
@@ -160,7 +161,8 @@ function checkClaudeWritableSettings(
     if (Array.isArray(permissions.allow)) {
       for (const rule of permissions.allow) {
         const pattern = editWritePattern(rule, home, file.editBase ?? file.base, spec.workdir);
-        if (pattern && overlapsHost(pattern, state, host)) return writable("permissions.allow", pattern);
+        if (pattern === "*") needsGuard = true;
+        else if (pattern && overlapsHost(pattern, state, host)) return writable("permissions.allow", pattern);
       }
     }
     for (const [key, entries, base] of [
@@ -182,13 +184,13 @@ function checkClaudeWritableSettings(
       }
     }
   }
-  return null;
+  return needsGuard ? "needsWriteGuard" : null;
 }
 
-export function assertClaudeWritableSettings(spec: HostSpec, cwd: string, env: NodeJS.ProcessEnv): void {
-  let failure: Failure | null;
+export function needsClaudeWriteGuard(spec: HostSpec, env: NodeJS.ProcessEnv): boolean {
+  let result: ReturnType<typeof checkClaudeWritableSettings>;
   try {
-    failure = checkClaudeWritableSettings({ ...spec, workdir: cwd }, claudeHome(env), readClaudeSettings(cwd, env));
+    result = checkClaudeWritableSettings(spec, claudeHome(env), readClaudeSettings(spec.workdir, env));
   } catch (error) {
     throw new ProviderFailure({
       class: "provider",
@@ -197,7 +199,9 @@ export function assertClaudeWritableSettings(spec: HostSpec, cwd: string, env: N
       message: error instanceof Error ? error.message : "Could not inspect Claude writable roots.",
     });
   }
-  if (failure) throw new ProviderFailure(failure);
+  if (result === "needsWriteGuard") return true;
+  if (result) throw new ProviderFailure(result);
+  return false;
 }
 
 const settingsObject = z.record(z.string(), z.unknown());
@@ -212,6 +216,7 @@ export function checkLoadedClaudeSettings(
   spec: HostSpec,
   env: NodeJS.ProcessEnv,
   reply: unknown,
+  guardRequested: boolean,
 ): Failure | null | undefined {
   const loaded = loadedSettings.safeParse(reply);
   if (!loaded.success) return undefined;
@@ -220,5 +225,15 @@ export function checkLoadedClaudeSettings(
     const base = entry.source === "userSettings" ? claudeSettingsHome(spec.workdir, env) : spec.workdir;
     return { path: entry.source, base, text: JSON.stringify(entry.settings) };
   });
-  return checkClaudeWritableSettings(spec, claudeHome(env), files);
+  const result = checkClaudeWritableSettings(spec, claudeHome(env), files);
+  if (result && result !== "needsWriteGuard") return result;
+  if ((guardRequested || result) && record(effective.permissions).blockWritesOutsideWorkingDirectories !== true) {
+    return {
+      class: "provider",
+      code: "claude_host_state_writable",
+      retryable: false,
+      message: "Claude did not confirm blockWritesOutsideWorkingDirectories for broad file write permissions.",
+    };
+  }
+  return null;
 }

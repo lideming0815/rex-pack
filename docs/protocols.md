@@ -107,6 +107,11 @@ programmable mode.
 sign-in. rex-pack refuses to start a Claude worker if it would use an API key or any other
 credential, so jobs never bill an API account by surprise.
 
+In `auto` and `ask`, broad file grants such as `Edit` or `Write` trigger a session-only `permissions.blockWritesOutsideWorkingDirectories` setting.
+The worker can still write its job report, but rex-pack sends no task unless Claude confirms the boundary is active.
+Explicit grants that overlap private host state still block startup.
+This limits Claude's file tools, not shell commands or MCP tools.
+
 **Codex** runs as `codex app-server`, and rex-pack speaks its JSON-RPC protocol: threads, turns,
 approval requests, and errors such as usage limits with their reset time.
 For native Computer Use, the worker pane shows the target app and requested action. Press

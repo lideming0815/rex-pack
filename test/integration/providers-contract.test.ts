@@ -861,6 +861,37 @@ test("claude: checkAuth reports a non-plan auth status as unverified", opts, asy
   assert.equal(await PROVIDERS.claude.checkAuth(spec.command, 10_000), "signed_in");
 });
 
+test("claude: auto confines broad file grants without changing the user's settings", opts, async (context) => {
+  const policy = { permissions: { allow: ["Edit", "Write"] } };
+  const effective = { permissions: { ...policy.permissions, blockWritesOutsideWorkingDirectories: true } };
+  const settings = { effective, sources: [{ source: "userSettings", settings: policy }] };
+  const worker = harness(context, "claude", claudeScenario("guarded", { settings }));
+  const path = join(worker.dirs.root, "claude-config", "settings.json");
+  writeFileSync(path, JSON.stringify(policy));
+  assert.equal((await worker.session.open()).effective.permissionMode, "auto");
+  const args = worker.installed.claude?.launches()[0]?.args ?? [];
+  assert.match(args.join(" "), /"blockWritesOutsideWorkingDirectories":true/);
+  assert.ok(!args.includes("--allow-dangerously-skip-permissions"));
+  assert.equal(readFileSync(path, "utf8"), JSON.stringify(policy));
+});
+
+test("claude: broad grants still fail closed if the CLI omits the write boundary", opts, async (context) => {
+  const worker = harness(context, "claude", claudeScenario("unsupported", {}));
+  const policy = { permissions: { allow: ["Edit(*)"] } };
+  writeFileSync(join(worker.dirs.root, "claude-config", "settings.json"), JSON.stringify(policy));
+  await assert.rejects(worker.session.open(), { class: "provider", code: "claude_host_state_writable" });
+  assert.equal(worker.installed.claude?.launches().length, 1);
+  assert.deepEqual(userFrames(worker), []);
+});
+
+test("claude: a broad grant never masks a specific host write grant", opts, async (context) => {
+  const worker = harness(context, "claude", claudeScenario("explicit-host", {}));
+  const policy = { permissions: { allow: ["Write", `Edit(/${worker.dirs.root}/**)`] } };
+  writeFileSync(join(worker.dirs.root, "claude-config", "settings.json"), JSON.stringify(policy));
+  await assert.rejects(worker.session.open(), { class: "provider", code: "claude_host_state_writable" });
+  assert.deepEqual(worker.installed.claude?.launches(), []);
+});
+
 test("claude: on-disk settings that make host state writable are refused before spawn", opts, async (t) => {
   const h = harness(t, "claude", claudeScenario("writable-disk", {}));
   const settings = { permissions: { additionalDirectories: [h.dirs.root] } };
