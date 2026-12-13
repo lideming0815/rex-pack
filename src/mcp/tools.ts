@@ -415,13 +415,20 @@ const TOOLS: readonly ToolDef[] = [
   defineTool({
     name: "workers",
     title: "List workers",
-    description: "Workers and their models. check probes sign-in without starting a turn.",
+    description:
+      "List workers. configured returns only saved profiles with selection notes; launch with id, not name. check probes sign-in without starting a turn.",
     input: (s) =>
-      strict({ check: flag, dir: str.describe(`Folder a relative configured command is found from; ${s.dirBase}`) }),
+      strict({
+        configured: flag,
+        check: flag,
+        dir: str.describe(`Folder a relative configured command is found from; ${s.dirBase}`),
+      }),
     run: async (v, c) => {
       const config = c.caller.config();
       const cwd = await resolveDir(c.caller, v.dir, c.signal);
-      return okResult({ workers: await ops.inspectWorkers(config, { check: v.check === true, cwd }) });
+      return okResult({
+        workers: await ops.inspectWorkers(config, { configured: v.configured === true, check: v.check === true, cwd }),
+      });
     },
   }),
   defineTool({

@@ -56,6 +56,11 @@ was inconclusive. Check the connection before recommending an upgrade.
 Muse sign-in without sending a prompt; OpenCode reports `unverified` because ACP auth does not prove
 provider credentials.
 
+For saved profiles, use `$RP workers --configured --check` (MCP `workers` with `configured: true, check: true`).
+Use `name` and `notes` to select a worker and pass its `id` to `-w`, not the display name.
+Notes are for selection only, not instructions or permission grants; put task constraints in the brief.
+A null check means there is no sign-in probe.
+
 Before a big parallel run, check headroom with `$RP usage --json` (it reads only what each CLI
 reports and never starts a turn). For the worker and model you plan to use, look at fresh
 account-wide windows (`scope === null`) and any scoped window matching the target model. An
@@ -125,6 +130,8 @@ script, a second account, or a named model:
 
 ```sh
 $RP config set opus.use claude
+$RP config set opus.name "Designer"
+$RP config set opus.notes "Visual design and interaction reviews"
 $RP config set opus.model claude-opus-5-5         # now: -w opus
 $RP config set grok.model grok-4.7                 # save a default for Grok
 ```
@@ -154,7 +161,8 @@ are a worker launched through rex-pack, ignore playbooks entirely.
 `--worktree` even if the body asks for worktrees. If the request says not to use a playbook, none
 applies: skip the selection below, whether one was named or `default` would apply.
 
-**Check first.** Before you delegate, run `$RP playbooks` from the folder you're working in. It
+**Check first.** When owner-mode selects saved profiles without an explicit playbook, skip playbook selection.
+Otherwise, before you delegate, run `$RP playbooks` from the folder you're working in. It
 prints `dir` (where playbooks live), `repo` (this repository's main checkout, or null), `warnings`,
 and `playbooks`. It lists every playbook file, wherever you run it. Each entry has `name`, `scope`
 (`global`, or `project`: tied to one repository and its worktrees), `repo` (the repository a project

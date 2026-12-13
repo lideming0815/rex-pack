@@ -370,6 +370,35 @@ test("explicit new-session and normal parent split remain separate choices", asy
   assert.equal(w.block(fresh.block_id)?.closed, true);
 });
 
+test("workers --configured lists saved profiles and probes the launch ID, not its display name", async (context) => {
+  const fixture = world(context);
+  assert.deepEqual((await fixture.cli(["workers", "--configured"])).json, []);
+  const profile = { use: "claude", model: "sonnet", effort: "medium", name: "巡检", notes: "只验不改" };
+  for (const [field, value] of Object.entries(profile)) {
+    const saved = await fixture.cli(["config", "set", `verify.${field}`, value]);
+    assert.equal(saved.code, 0, saved.stderr);
+  }
+  const result = await fixture.cli(["workers", "--configured", "--check"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.json, [
+    {
+      id: "verify",
+      name: "巡检",
+      notes: "只验不改",
+      provider: "claude",
+      model: "sonnet",
+      effort: "medium",
+      speed: null,
+      approvals: "auto",
+      installed: true,
+      check: { status: "signed_in", sdkInstalled: true },
+    },
+  ]);
+  const legacy = await fixture.cli(["workers"]);
+  assert.ok(legacy.json.some((entry: Json) => entry.name === "verify"));
+  assert.doesNotMatch(legacy.stdout, /只验不改/);
+});
+
 test("workers and config set/unset read and write the config file", async (t) => {
   const w = world(t);
   const listed = await w.cli(["workers"]);

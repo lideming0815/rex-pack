@@ -14,7 +14,7 @@ import { providerFor } from "./providers/registry.ts";
 import { emptyReport, type PruneReport, prune } from "./prune.ts";
 import { cliRex } from "./rex.ts";
 import { Store } from "./store.ts";
-import { listWorkers, onPath, pinCommand, resolveCommand, resolveWorker, type Worker } from "./workers.ts";
+import { CLI_DEFAULT, listWorkers, onPath, pinCommand, resolveCommand, resolveWorker, type Worker } from "./workers.ts";
 
 /** Whether the optional Claude Agent SDK can be imported. */
 export function sdkInstalled(): boolean {
@@ -46,19 +46,32 @@ export async function checkWorker(
   return { status: await provider.checkAuth(command, opts.timeoutMs), ...sdk };
 }
 
-export type WorkerSummary = ReturnType<typeof listWorkers>[number];
-
 /** Every worker, and with `check` whether each is signed in (probes run in parallel). */
 export async function inspectWorkers(
   config: Config,
-  opts: { check?: boolean; cwd?: string } = {},
-): Promise<Array<WorkerSummary & { check?: WorkerCheck | null }>> {
-  const workers = listWorkers(config, opts.cwd !== undefined ? { cwd: opts.cwd } : {});
+  opts: { check?: boolean; configured?: boolean; cwd?: string } = {},
+) {
+  const workers = opts.configured
+    ? Object.entries(config.workers ?? {}).map(([id, saved]) => {
+        const worker = resolveWorker(id, config);
+        return {
+          id,
+          name: saved.name ?? id,
+          notes: saved.notes ?? "",
+          provider: worker.adapter.name,
+          model: worker.model ?? CLI_DEFAULT,
+          effort: worker.effort,
+          speed: worker.speed,
+          approvals: worker.approvals,
+          installed: onPath(worker.command, opts.cwd),
+        };
+      })
+    : listWorkers(config, opts);
   if (!opts.check) return workers;
   return await Promise.all(
     workers.map(async (worker) => ({
       ...worker,
-      check: await checkWorker(resolveWorker(worker.name, config), {
+      check: await checkWorker(resolveWorker("id" in worker ? worker.id : worker.name, config), {
         installed: worker.installed,
         ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
       }),

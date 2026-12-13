@@ -37,7 +37,7 @@ const HELP_DOC: HelpDoc = {
       title: "Workers",
       note: "launch/run: stack right of parent. --session ID_OR_LABEL [--block block:UUID | --tab] or --new-session",
       entries: [
-        cmd("workers", "[--check]", "List workers and models (--check probes sign-in)."),
+        cmd("workers", "[--configured] [--check]", "List all workers or saved profiles only; --check probes sign-in."),
         cmd(
           "launch",
           "-w WORKER (-t TASK | -f FILE) [flags]",
@@ -391,8 +391,13 @@ const COMMANDS: Record<string, Command> = {
     else io.stdout.write(`${formatDoctor(report)}\n`);
     return report.cli && report.server ? 0 : 1;
   }),
-  workers: command({ ...LOCAL, aliases: ["providers"], options: { check: B } }, async (io, { values }) =>
-    io.print(await ops.inspectWorkers(io.readConfig(), { check: values.check === true })),
+  workers: command({ ...LOCAL, aliases: ["providers"], options: { check: B, configured: B } }, async (io, { values }) =>
+    io.print(
+      await ops.inspectWorkers(io.readConfig(), {
+        check: values.check === true,
+        configured: values.configured === true,
+      }),
+    ),
   ),
   usage: command(LOCAL, (io, _, raw) => runUsage(io, raw)),
   update: command(LOCAL, (io, _, raw) => runUpdate(raw, { ...io, env: io.deps.env, update: io.deps.update })),

@@ -540,6 +540,22 @@ test("cancel writes the stop record and closes the pane; the job ends cancelled"
   assert.equal((await s.call("cancel", { job: "missing-id" })).isError, true);
 });
 
+test("configured workers include saved built-ins and resolve defaults without exposing arguments", async (context) => {
+  const fixture = world(context);
+  fixture.writeConfig({ workers: { pi: { args: ["--private"], notes: "Read logs" } } });
+  const client = await fixture.connect();
+  const result = await client.ok("workers", { configured: true, check: true });
+  assert.equal(result.workers.length, 1);
+  const [profile] = result.workers;
+  assert.equal(profile.id, "pi");
+  assert.equal(profile.name, "pi");
+  assert.equal(profile.notes, "Read logs");
+  assert.equal(profile.model, "cli-default");
+  assert.equal(profile.approvals, "auto");
+  assert.equal(profile.check, null);
+  assert.doesNotMatch(JSON.stringify(result), /--private/);
+});
+
 test("full-access: MCP cannot opt a worker in through config or a launch override", async (t) => {
   const client = await world(t).connect();
   const change = { action: "set", key: "codex.approvals", value: "full-access" };

@@ -96,6 +96,20 @@ the speed before sending the prompt, and the report and `status` show the provid
 Settings live in `~/.config/rex-pack/config.json`. Besides default models and effort, you can name
 your own workers there, like `opus` for Claude on Opus or `work` for a second Codex account.
 
+Add an optional display name and selection notes to a saved worker:
+
+```sh
+rex-pack config set verify.use claude
+rex-pack config set verify.name "Checklist reviewer"
+rex-pack config set verify.notes "Verify against a checklist, not visual design."
+rex-pack workers --configured --check
+```
+
+`--configured` lists only entries in `config.json` with their resolved defaults, including configured built-ins.
+Launch with the returned `id` (`-w verify`), not the display name.
+Notes help the parent choose a worker and are not added to its brief.
+Without `--configured`, the original listing still uses `name` for the launch ID.
+
 ## 📓 Playbooks: save how you like to run the pack
 
 Tired of typing the same "Claude plans and builds, Codex reviews" setup? Save it as a playbook,

@@ -14,6 +14,8 @@ const RetryConfig = z.strictObject({ usageLimits: flag, afterInterruption: flag 
 type RetryConfig = z.infer<typeof RetryConfig>;
 
 export const WorkerConfig = z.strictObject({
+  name: z.string().trim().min(1).optional(),
+  notes: z.string().optional(),
   /** Built-in worker this one is a variant of (for a wrapper script or a second account). */
   use: z.string().optional(),
   command: z.string().optional(),
