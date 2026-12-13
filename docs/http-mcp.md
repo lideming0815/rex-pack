@@ -132,6 +132,9 @@ HTTP callers do not need a pre-existing `REX_BLOCK`:
 - **No daemon-cwd auto-trust:** HTTP mode disables `inParentFolder` auto-trust and never falls back
   to `process.cwd()` or client `roots/list`. Callers pass an explicit `dir` (absolute, or relative
   to `--default-dir`), and standard `rex-pack` trust, approval, and redaction rules apply.
+- **Callers are trusted with your account:** the `config` tool can change a worker's `command` and
+  `args`, so anyone holding the token can run commands as you. Refusing `full-access` over MCP
+  prevents an accidental opt-in; it does not contain a caller.
 - **Worktrees:** `wt` works on whatever repository `dir` resolves to, and `cleanup` with `force`
   removes uncommitted work, which gives a caller no capability beyond what `launch` already has.
 - **Stacked PRs:** `stack` resolves `dir` the same way (absolute, or relative to `--default-dir`;

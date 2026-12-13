@@ -149,7 +149,7 @@ checks that it fails with the right rule and file.
 
 ## 📬 Pull requests
 
-GitHub Actions runs the fast Ubuntu gate (`npm run check`, `security-tables`, and `guardrails`) on
+GitHub Actions runs the fast Ubuntu gate (`npm run check`, `security-tables`, `guardrails`, and `owner-contract`) on
 every push and PR to keep CI under a minute. Run the full integration and pack suite locally before
 opening a PR (or trigger `workflow_dispatch` with `full_suite: true`):
 

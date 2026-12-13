@@ -31,6 +31,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: node --test --experimental-strip-types test/security-tables.test.ts test/integration/guardrails.test.ts
+      - run: node --test --experimental-strip-types test/security-tables.test.ts test/integration/guardrails.test.ts test/integration/owner-contract.test.ts
       - if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
         run: npm test && npm run test:pack

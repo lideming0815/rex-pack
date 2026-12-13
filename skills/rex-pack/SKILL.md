@@ -108,7 +108,8 @@ what could not be read, never guess.
   Only with that authorization use `--approvals full-access` on a local launch or run, or `config set WORKER.approvals full-access` for a persistent choice.
   This can expose all user files, network access and other jobs, including host state.
   Never use it to retry a blocked job on your own; folder and hook trust remain separate.
-  MCP can inherit the local setting but cannot select or save full access.
+  MCP can inherit the local setting but cannot select or save the `full-access` mode.
+  That refusal only prevents accidents: never set `WORKER.args` or `WORKER.command` to get the same effect.
 - Workers use their agent's automatic approval mode by default where supported. Set
   `approvals: ask` for a worker with `$RP config set WORKER.approvals ask`, or pass
   `--approvals ask` on `launch` or `run`, to ask a person first. A launch flag takes

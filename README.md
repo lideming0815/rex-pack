@@ -225,6 +225,7 @@ More detail: [how it works](docs/how-it-works.md) and
   Unsupported workers fail rather than fall back.
   This does not grant folder or hook trust, change credentials or override managed policy.
   MCP can use locally configured workers but cannot request this mode directly or set it via the config tool.
+  That refusal prevents an accidental opt-in. It is not a security boundary, because an MCP caller can still change a worker's `command` and `args`.
   Revert with `rex-pack config unset WORKER.approvals` for future launches.
 - **Auto by default.** Workers run in their agent's own automatic mode: Claude's
   auto mode, Codex's automatic reviewer inside its sandbox, Muse's reviewer, agy's auto mode. You
