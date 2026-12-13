@@ -73,7 +73,8 @@ export class Commands {
         if (settled) return;
         let logged: proto.LogEvent;
         try {
-          logged = log.append({ type: "turn.steered", turn: turn.turn, commandId, nativeTurnId: turn.nativeId });
+          const steered = { type: "turn.steered", turn: turn.turn, commandId, nativeTurnId: turn.nativeId } as const;
+          logged = log.append({ ...steered, text: o.text });
         } catch (error) {
           return stop(`the host could not record it: ${message(error)}`);
         }

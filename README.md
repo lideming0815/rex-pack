@@ -299,11 +299,26 @@ rex-pack stack init billing && rex-pack stack add feat/schema   # stacked PRs, o
 rex-pack stack status                                 # each step's state, PR, and whether it needs a restack
 rex-pack stack diff 2                                 # review step 2 in rexdiff beside this pane
 rex-pack stack restack && rex-pack stack submit       # rebase bottom to top, push, open draft PRs
+rex-pack view --materials '.owner-mode/*'             # this Rex session's workers by checkout, with PR and CI
 ```
 
 `wait` exits **0** when everything is done, **10** if a worker needs you, **11** if one failed,
 **12** if one is waiting out a usage limit, **13** if a pane worker stalled under `--stall-after`, and
 **124** if one is still working (just `wait` again).
+
+`view` is a read-only panel of the workers of one Rex session, grouped by the checkout they work in.
+Each checkout shows its branch, the lines it adds and removes since it left `origin`'s default branch
+(uncommitted edits included, untracked files not), its commit, uncommitted files, and the open pull or merge request with
+its checks (`gh` for github.com origins, `glab` for others; it warns when the checks ran on another
+commit than the one on disk or than the request's head, and a GitLab pipeline that failed as a whole
+reads as failed even when every listed job passed). Each worker shows its task, what it is doing or
+what it handed back, and how long it has worked or when it finished; this is read from the worker's
+log, so it is current before any `wait`. The lower half pages through the selected worker's task and
+follow-ups, the report each turn saved, its transcript with what each approval was for, and the
+`--materials` folders that mention it: the files that name the worker are marked and come first, the
+folder's other files follow, and a folder that links out of the repository is not read. A report's
+first line is not quoted in the list when its turn asked for a secret. Enter jumps to the worker's pane or opens the pull request; the panel never answers,
+approves, sends, or cancels. `--once` prints it and exits.
 
 ## 🔌 MCP server
 

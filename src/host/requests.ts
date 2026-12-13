@@ -1,5 +1,5 @@
 import type * as proto from "../protocol/host.ts";
-import type { Decision, RequestDraft } from "../protocol/session.ts";
+import { type Decision, openAnswers, type RequestDraft } from "../protocol/session.ts";
 import type { EventLog } from "./eventlog.ts";
 import { STOPPED } from "./retry.ts";
 
@@ -38,6 +38,13 @@ function answerMatches(request: proto.PendingRequest, decision: Decision): boole
   const ids = new Set((request.questions ?? []).map((question) => question.id));
   const keys = Object.keys(decision.answers);
   return request.kind === "question" && keys.length > 0 && keys.every((id) => ids.has(id));
+}
+
+/** The answers safe to log: those to questions that are not secret. */
+function loggedAnswers(request: proto.PendingRequest, decision: Decision): { answers?: Record<string, string> } {
+  if (decision.kind !== "answer") return {};
+  const answers = openAnswers(request, decision.answers);
+  return Object.keys(answers).length > 0 ? { answers } : {};
 }
 
 /** Provider approval and question requests: held until a turn is known, shown, then settled once. */
@@ -150,7 +157,8 @@ export class Requests {
       const outcome = withdrawn ? "withdrawn" : decision.kind;
       const persist =
         !withdrawn && decision.kind === "approve" && decision.persist ? { persist: decision.persist } : {};
-      host.show(host.log.append({ type: "request.resolved", id: request.id, outcome, by, ...persist }));
+      const answers = withdrawn ? {} : loggedAnswers(request, decision);
+      host.show(host.log.append({ type: "request.resolved", id: request.id, outcome, by, ...persist, ...answers }));
     }
     entry.resolve(decision);
     // PROTOCOL: once the provider's callback has run, a person's decision is logged as delivered, so a

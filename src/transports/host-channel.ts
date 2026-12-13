@@ -81,16 +81,25 @@ export function segmentAt(events: LogEvent[], index: number): LogEvent[] {
   return events.slice(Math.max(0, before), after < 0 ? events.length : after);
 }
 
-/** Where the pinned turn's continuation chain stands: its newest turn, and the wait that turn is in. */
-export function chainState(events: LogEvent[], pinned: number): { turn: number; waiting?: WaitingEvent } {
-  const accepted = events.find((e): e is AcceptedEvent => e.type === "turn.accepted" && e.turn === pinned);
-  const turn = Math.max(pinned, ...chainForRootTurn(events, accepted?.rootTurn ?? pinned));
+/** A newly accepted turn starts its own clock and clears the previous turn's outcome and wait. */
+export function acceptedFields(a: AcceptedEvent) {
+  const at = { turn: a.turn, command_id: a.commandId, event_seq: a.seq, sent_at: a.at };
+  const cleared = { speed: null, speed_note: null, reset_at: null, wait_reason: null };
+  return { status: "running" as const, ...at, finished_at: null, failure: null, ...cleared };
+}
+
+/** Where the pinned turn's continuation chain stands: its newest turn, acceptance and wait. */
+export function chainState(events: LogEvent[], pinned: number) {
+  const first = events.find((e): e is AcceptedEvent => e.type === "turn.accepted" && e.turn === pinned);
+  const turn = Math.max(pinned, ...chainForRootTurn(events, first?.rootTurn ?? pinned));
+  let accepted: AcceptedEvent | undefined;
   let waiting: WaitingEvent | undefined;
   for (const event of events) {
+    if (event.type === "turn.accepted" && event.turn === turn) accepted = event;
     if (event.type === "turn.waiting" && event.turn === turn) waiting = event;
     else if (event.type === "turn.ended" && event.turn === turn) waiting = undefined;
   }
-  return { turn, ...(waiting ? { waiting } : {}) };
+  return { turn, accepted, waiting };
 }
 
 /** The turn's end that stands: the last one logged, unless a later host resumed the turn. */
@@ -104,11 +113,17 @@ export function endOf(events: readonly LogEvent[], turn: number | null): EndedEv
   return ended;
 }
 
+/** A shutdown stays pending until the transport verifies that the host and provider have stopped. */
+export function observedEndStatus(ended: EndedEvent) {
+  if (ended.status === "completed") return ended.report ? "done" : "no_result";
+  const code = ended.failure?.code;
+  if (code === SHUTDOWN_CODE || code === PANE_SHUTDOWN_CODE) return null;
+  return ended.status === "interrupted" && CRASHES.has(ended.interruptionReason ?? "") ? "exited" : "error";
+}
+
 /** The job status a logged turn end settles to once its host is gone. */
 export function endedStatus(ended: EndedEvent): JobStatus {
-  if (ended.status === "completed") return ended.report ? "done" : "no_result";
-  if (ended.failure?.code === SHUTDOWN_CODE) return "cancelled";
-  return ended.failure?.code === PANE_SHUTDOWN_CODE ? "exited" : "error";
+  return observedEndStatus(ended) ?? (ended.failure?.code === SHUTDOWN_CODE ? "cancelled" : "exited");
 }
 
 /** Requests of one epoch that never reached the provider: open, decided but undelivered, or cut off. */
@@ -462,7 +477,8 @@ export class HostChannel {
   protected terminal(job: Job, events: LogEvent[], turn: number | null = job.turn): TurnOutcome | undefined {
     const ended = endOf(events, turn);
     if (!ended) return;
-    const crashed = ended.status === "interrupted" && ended.interruptionReason;
+    const status = observedEndStatus(ended);
+    const reason = ended.status === "interrupted" && ended.interruptionReason;
     const base = {
       turn,
       seq: ended.seq,
@@ -470,25 +486,25 @@ export class HostChannel {
       ...(ended.model ? { model: ended.model } : {}),
       ...(ended.speed !== undefined ? { speed: ended.speed } : {}),
       ...(ended.speed_note !== undefined ? { speedNote: ended.speed_note } : {}),
-      ...(crashed ? { interruptionReason: ended.interruptionReason } : {}),
+      ...(reason ? { interruptionReason: reason } : {}),
       ...(ended.held || ended.interruptionReason === "pane_closed" ? { heldForInspection: true as const } : {}),
     };
-    if (ended.status === "completed") {
-      if (ended.report) return { ...base, status: "done", detail: "report saved" };
+    if (status === "done") return { ...base, status, detail: "report saved" };
+    if (status === "no_result") {
       const detail = `the turn ended without writing a fresh ${join(job.job_dir, "result.md")}`;
-      return { ...base, status: "no_result", detail };
+      return { ...base, status, detail };
     }
-    if (ended.failure?.code === SHUTDOWN_CODE || ended.failure?.code === PANE_SHUTDOWN_CODE) {
-      return { ...base, status: job.status, detail: job.detail ?? "", failure: ended.failure };
+    if (status === null) {
+      return { ...base, status: job.status, detail: job.detail ?? "", failure: ended.failure! };
     }
     const failure =
       ended.failure ??
       transportFailure(ended.status === "interrupted" ? "interrupted in the pane" : "provider turn failed");
-    if (crashed && CRASHES.has(ended.interruptionReason!)) {
-      const why = ended.interruptionReason!.replace(/_/g, " ");
-      return { ...base, status: "exited", detail: `${failure.message}; the turn was interrupted (${why})`, failure };
+    if (status === "exited" && reason) {
+      const why = reason.replace(/_/g, " ");
+      return { ...base, status, detail: `${failure.message}; the turn was interrupted (${why})`, failure };
     }
-    return { ...base, status: "error", detail: failure.message, failure };
+    return { ...base, status, detail: failure.message, failure };
   }
 
   removeDeadSocket(job: Pick<Job, "id">, view: EpochView): void {

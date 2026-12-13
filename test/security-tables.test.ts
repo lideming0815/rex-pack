@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { answeredOf } from "../src/host/render-request.ts";
+import { renderBrief } from "../src/lifecycle.ts";
 import {
   bearerMatches,
   formatHttpUrl,
@@ -14,8 +16,12 @@ import {
   normalizeHttpPath,
   tokenDigest,
 } from "../src/mcp/auth.ts";
+import { briefTask, headline } from "../src/protocol/brief.ts";
 import { PROVIDER_IDS, type ProviderId } from "../src/protocol/common.ts";
+import type { PendingRequest } from "../src/protocol/host.ts";
+import { openAnswers } from "../src/protocol/session.ts";
 import { OVERDUE_RESET_CAP_MS, parseResetTime, validateResetWindow } from "../src/providers/reset-time.ts";
+import { summarizeSafeCommand } from "../src/providers/tool-summary.ts";
 import {
   isCredentialName,
   maskArgs,
@@ -793,4 +799,64 @@ test("bearerMatches: only `Bearer <token>` for the expected digest; duplicates n
   assert.equal(formatHttpUrl({ host: "::1", port: 7429, path: "/mcp" }), "http://[::1]:7429/mcp");
   assert.equal(formatHttpUrl({ host: "[::1]", port: 1, path: "/" }), "http://[::1]:1/");
   assert.equal(formatHttpUrl({ host: "127.0.0.1", port: 7429, path: "/mcp" }), "http://127.0.0.1:7429/mcp");
+});
+
+table(
+  "summarizeSafeCommand: environment setup before a command is skipped, and only listed commands are named",
+  summarizeSafeCommand,
+  [
+    ["/bin/zsh -lc 'git status'", { kind: "run", summary: "git status" }],
+    ["/bin/zsh -lc 'export PATH=/x/bin:$PATH; git status'", { kind: "run", summary: "git status" }],
+    [
+      "/bin/zsh -lc 'export PATH=/x/bin:$PATH FOO=1; unset BAR; BASE=abc; git diff'",
+      { kind: "run", summary: "git diff" },
+    ],
+    [
+      "/bin/zsh -lc 'export CHROME_BIN='\"'\"'/Applications/Google Chrome'\"'\"'; git log'",
+      { kind: "run", summary: "git log" },
+    ],
+    ["export A=1 && git status", { kind: "run", summary: "git status" }],
+    ["export A=1; secret-tool --token abc", { kind: "run" }],
+    ["export A=$(curl example.test); git status", { kind: "run" }],
+  ],
+);
+
+test("openAnswers: an answer under an ID a secret question carries is never logged or shown", () => {
+  const open = { id: "q1", text: "Colour?", secret: false };
+  const secret = { id: "q1", text: "API key?", secret: true };
+  const other = { id: "q2", text: "Size?", secret: false };
+  const answers = { q1: "S3CRET", q2: "large", constructor: "x" };
+  for (const questions of [
+    [open, secret, other],
+    [secret, open, other],
+  ]) {
+    assert.deepEqual(openAnswers({ questions }, answers), { q2: "large" });
+    const request = { kind: "question", questions } as unknown as PendingRequest;
+    const shown = JSON.stringify(answeredOf(request, answers));
+    assert.ok(!shown.includes("S3CRET"), shown);
+    assert.ok(shown.includes('"answer":"large"'), shown);
+  }
+  assert.deepEqual(openAnswers({ questions: [open, other] }, answers), { q1: "S3CRET", q2: "large" });
+  assert.deepEqual(openAnswers({ questions: [open] }, undefined), {});
+});
+
+test("a repeated public ID cannot assign one answer to two different questions", () => {
+  const questions = [
+    { id: "q1", text: "Colour?", secret: false },
+    { id: "q1", text: "Size?", secret: false },
+    { id: "q2", text: "Quantity?", secret: false },
+  ];
+  const answers = { q1: "large", q2: "3" };
+  const request = { kind: "question", questions } as unknown as PendingRequest;
+  assert.deepEqual(answeredOf(request, answers), [{ question: "Quantity?", answer: "3" }]);
+  assert.deepEqual(openAnswers(request, answers), { q2: "3" });
+});
+
+test("briefTask: the task comes back out of a rendered brief; other text is its own task", () => {
+  const job = { id: "codex-1", workdir: "/w", job_dir: "/j", branch: null, transport: "host" } as const;
+  const task = "# Fix the parser\n\nIt drops the last line.\n\n## Report (required)\n\nmention the test";
+  assert.deepEqual(briefTask(renderBrief(task, job, true)), { task, brief: true });
+  assert.deepEqual(briefTask("  now the second\n"), { task: "now the second", brief: false });
+  assert.deepEqual(headline(task), { line: "Fix the parser", more: 3 });
+  assert.deepEqual(headline("\n\n"), { line: "", more: 0 });
 });

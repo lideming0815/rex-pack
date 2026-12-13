@@ -169,7 +169,12 @@ export const LogEvent = z.discriminatedUnion("type", [
     state: z.enum(["active", "blocked", "failed", "unknown"]),
     detail: z.string(),
   }),
-  ev("turn.steered", { turn: turnNumber, commandId: z.string(), nativeTurnId: z.string() }),
+  ev("turn.steered", {
+    turn: turnNumber,
+    commandId: z.string(),
+    nativeTurnId: z.string(),
+    text: z.string().exactOptional(),
+  }),
   ev("turn.started", { turn: turnNumber, nativeTurnId: z.string(), effective }),
   ev("message", { nativeTurnId: z.string(), text: z.string() }),
   ev("tool", {
@@ -188,6 +193,8 @@ export const LogEvent = z.discriminatedUnion("type", [
     outcome: z.enum(["approve", "deny", "answer", "cancel", "withdrawn"]),
     by: z.enum(["cli", "pane", "policy", "provider", "turn_end", "stop", "death"]),
     persist: ApprovalPersist.exactOptional(),
+    // Answers to questions that are not secret, by question ID.
+    answers: z.record(z.string(), z.string()).exactOptional(),
     native: PolicyDecision.omit({ outcome: true }).exactOptional(),
   }),
   ev("turn.ended", {

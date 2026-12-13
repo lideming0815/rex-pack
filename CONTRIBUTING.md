@@ -24,7 +24,7 @@ See [docs/live-verification.md](docs/live-verification.md).
 ```text
 Layer 5  src/cli.ts                     composition root: COMMANDS table, dispatch
            │
-Layer 4  src/mcp/   src/stack/   src/update/   src/usage/   src/wt/   feature subsystems
+Layer 4  src/mcp/   src/stack/   src/update/   src/usage/   src/view/   src/wt/   feature subsystems
            │   (siblings never import each other, except mcp -> usage/index, stack/index)
            │
 Layer 3  ops.ts jobs.ts lifecycle.ts resume.ts prune.ts playbooks.ts workers.ts
@@ -71,7 +71,7 @@ guardrail failure, not a silent gap.
 1. Add the operation to `src/ops.ts` (shared by CLI and MCP).
 2. Add one `command({...}, run)` entry to `COMMANDS` in `src/cli.ts`, and a line to the usage text.
 
-Subsystem commands live in `src/mcp/cli.ts`, `src/stack/cli.ts`, `src/update/cli.ts`, and `src/wt/cli.ts`.
+Subsystem commands live in `src/mcp/cli.ts`, `src/stack/cli.ts`, `src/update/cli.ts`, `src/view/cli.ts`, and `src/wt/cli.ts`.
 
 ### 4. A new MCP tool
 

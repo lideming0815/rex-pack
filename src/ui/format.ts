@@ -42,7 +42,8 @@ export const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 /** Controls, line separators, and bidi overrides: never allowed in a path or tool name. */
 export const UNSAFE_NAME_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const AMBIGUOUS_UNICODE_SPACE_RE = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g;
-const ANSI_SGR_RE = /\x1b\[[0-9;]*m/g;
+// Colors and OSC 8 link marks: sequences inside a line that take no columns.
+const ZERO_WIDTH_ESCAPE_RE = /\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 export const ANSI_SGR_TOKEN_RE = /(\x1b\[[0-9;]*m)/g;
 const TERMINAL_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
 
@@ -67,6 +68,9 @@ export const dim = (text: string, color: boolean): string => paint(text, ANSI_CO
 export const red = (text: string, color: boolean): string => paint(text, ANSI_CODES.red, color);
 export const green = (text: string, color: boolean): string => paint(text, ANSI_CODES.green, color);
 export const cyan = (text: string, color: boolean): string => paint(text, ANSI_CODES.cyan, color);
+/** `text` as a terminal link (OSC 8) to `url`. Keep it on a line that fits: truncation does not see the marks. */
+export const hyperlink = (text: string, url: string): string =>
+  `\x1b]8;;${url.replace(UNSAFE_CONTROL_RE, "")}\x1b\\${text}\x1b]8;;\x1b\\`;
 
 export interface RenderFlags {
   noColor?: boolean | undefined;
@@ -167,7 +171,8 @@ function graphemeWidth(grapheme: string): number {
 
 export function displayWidth(text: string): number {
   let width = 0;
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(text.replace(ANSI_SGR_RE, ""))) width += graphemeWidth(segment);
+  const visible = text.replace(ZERO_WIDTH_ESCAPE_RE, "");
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(visible)) width += graphemeWidth(segment);
   return width;
 }
 

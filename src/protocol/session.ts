@@ -193,6 +193,20 @@ export const RequestDraft = z.strictObject({
 });
 export type RequestDraft = z.infer<typeof RequestDraft>;
 
+export const asksSecret = (request: Pick<RequestDraft, "questions">): boolean =>
+  (request.questions ?? []).some((question) => question.secret);
+
+/** SAFETY: only a unique, non-secret question can be matched to an answer by ID. */
+export function openAnswers(
+  request: Pick<RequestDraft, "questions">,
+  answers: Record<string, string> | undefined,
+): Record<string, string> {
+  if (!answers) return {};
+  const open = new Map<string, boolean>();
+  for (const { id, secret } of request.questions ?? []) open.set(id, !secret && !open.has(id));
+  return Object.fromEntries(Object.entries(answers).filter(([id]) => open.get(id)));
+}
+
 // Cancel is for host settlement. The socket accepts only caller decisions.
 export const CallerDecision = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("approve"), persist: ApprovalPersist.exactOptional() }),

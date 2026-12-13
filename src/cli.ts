@@ -20,6 +20,7 @@ import { type HelpDoc, renderHelp } from "./ui/help.ts";
 import { runUpdate, type UpdateCliDeps } from "./update/cli.ts";
 import type { LiveDisplayStream } from "./update/live.ts";
 import { chartOptions, renderUsageChart, UsageOpError, usage, usageOp, usageTimeoutMs } from "./usage/index.ts";
+import { runView } from "./view/cli.ts";
 import { runWt } from "./wt/cli.ts";
 
 const cmd = (command: string, args: string | undefined, summary: string) => ({
@@ -84,6 +85,11 @@ const HELP_DOC: HelpDoc = {
         cmd("wt", "NAME [--from REF] [--no-cd] [-- CMD...]", "Enter or create a git worktree (`rex-pack wt --help`)."),
         cmd("wt", "list | cleanup [NAME] | init zsh", "List, clean up, or install zsh auto-cd."),
         cmd("stack", "init | add | status | list", "Stacked PRs, one worktree per step (`rex-pack stack --help`)."),
+        cmd(
+          "view",
+          "[--session ID] [--materials GLOB] [--once]",
+          "Read-only panel of a session's workers by checkout.",
+        ),
         cmd("doctor", "[--json]", "Check Rex versions and pane features without starting a server."),
         cmd("usage", "[WORKER...] [--json] [--no-color]", "Remaining quota per worker (5-hour, weekly, model)."),
         cmd("update", "[--local | --hosts LIST] [--dry-run] [--yes]", "Update agent CLIs and Rex Server."),
@@ -115,7 +121,7 @@ const HELP_DOC: HelpDoc = {
     },
     {
       label: "More help",
-      text: "Run `rex-pack wt --help`, `rex-pack stack --help`, `rex-pack mcp --help`, or `rex-pack install-cli --help`.",
+      text: "Run `rex-pack wt --help`, `rex-pack stack --help`, `rex-pack view --help`, `rex-pack mcp --help`, or `rex-pack install-cli --help`.",
     },
   ],
 };
@@ -489,6 +495,7 @@ const COMMANDS: Record<string, Command> = {
   wt: command(LOCAL, (io, _, raw) =>
     runWt(raw, { stdout: io.stdout, stderr: io.stderr, cwd: io.deps.cwd, env: io.deps.env }),
   ),
+  view: command(LOCAL, (io, _, raw) => runView(raw, { stdout: io.stdout, stderr: io.stderr, env: io.deps.env })),
   stack: command(LOCAL, (io, _, raw) =>
     runStack(raw, { stdout: io.stdout, stderr: io.stderr, cwd: io.deps.cwd, env: io.deps.env }),
   ),
