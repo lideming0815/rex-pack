@@ -15,6 +15,11 @@ export interface Review {
   title: string;
   url: string;
   headSha: string;
+  /** The commit the checks ran on: a GitLab pipeline can run on another one than the merge request's head. */
+  checkedSha: string;
+  /** What the forge says of the run as a whole, where it says so: it can fail with every listed check green. */
+  verdict: CheckState | null;
+  checksError: string | null;
   checks: Check[];
 }
 export type ReviewLookup = { ok: true; review: Review | null } | { ok: false; error: string };
@@ -73,6 +78,9 @@ export function parseGithub(branch: string, stdout: string): ReviewLookup {
     title: text(pr.title),
     url: text(pr.url),
     headSha: text(pr.headRefOid),
+    checkedSha: text(pr.headRefOid),
+    verdict: null,
+    checksError: null,
     checks: rollup.map(githubCheck),
   };
   return { ok: true, review };
@@ -98,15 +106,18 @@ function gitlabCheck(job: Json, settled: boolean): Check {
   return { name: text(job.name), state };
 }
 
-/** `glab mr view -F json` and, when it has a pipeline, `glab ci get -F json` as a review. */
-export function parseGitlab(mrStdout: string, ciStdout: string | null): ReviewLookup {
+/** `glab mr view -F json` and, when it has a pipeline, `glab ci get -F json`; `ciError` is why the second is missing. */
+export function parseGitlab(mrStdout: string, ciStdout: string | null, ciError: string | null = null): ReviewLookup {
   const mr = parseJson(mrStdout);
   if (!mr || typeof mr.iid !== "number" || !text(mr.sha)) {
     return { ok: false, error: "glab returned an unreadable merge request" };
   }
-  const pipeline = ciStdout === null ? null : parseJson(ciStdout);
+  const got = ciStdout === null ? null : parseJson(ciStdout);
+  const unreadable = ciStdout !== null && got === null ? "glab returned an unreadable pipeline" : null;
+  const pipeline = got ?? (mr.head_pipeline as Json | null | undefined) ?? null;
   const jobs = Array.isArray(pipeline?.jobs) ? (pipeline.jobs as Json[]) : [];
-  const settled = GITLAB_SETTLED.has(text(pipeline?.status));
+  const status = text(pipeline?.status);
+  const settled = GITLAB_SETTLED.has(status);
   const review: Review = {
     kind: "MR",
     number: mr.iid,
@@ -115,21 +126,25 @@ export function parseGitlab(mrStdout: string, ciStdout: string | null): ReviewLo
     title: text(mr.title),
     url: text(mr.web_url),
     headSha: text(mr.sha),
+    checkedSha: text(pipeline?.sha) || text(mr.sha),
+    verdict: status ? gitlabCheck({ status }, false).state : null,
+    checksError: ciError ?? unreadable,
     checks: jobs.map((job) => gitlabCheck(job, settled)),
   };
   return { ok: true, review };
 }
 
 type Run = Awaited<ReturnType<typeof runSupervised>>;
+/** Why a run gave no answer to parse. "No review" is read from a failed run's words only, never from an answer. */
 function failure(tool: string, run: Run): ReviewLookup | null {
   if (run.code === 127 || (run.spawnError as NodeJS.ErrnoException | null)?.code === "ENOENT") {
     return { ok: false, error: `${tool} is not installed` };
   }
   if (run.spawnError) return { ok: false, error: `${tool} failed to start` };
   if (run.timedOut) return { ok: false, error: `${tool} timed out` };
+  if (run.code === 0) return null;
   if (NO_REVIEW_RE.test(run.stderr) || NO_REVIEW_RE.test(run.stdout)) return { ok: true, review: null };
-  if (run.code !== 0) return { ok: false, error: firstLine(run.stderr) || `${tool} exited with ${run.code}` };
-  return null;
+  return { ok: false, error: firstLine(run.stderr) || `${tool} exited with ${run.code}` };
 }
 
 function glab(root: string, args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Run> {
@@ -144,7 +159,9 @@ async function lookupGitlab(root: string, branch: string, env: NodeJS.ProcessEnv
   const pipeline = (parseJson(mr.stdout)?.head_pipeline as Json | null | undefined)?.id;
   if (typeof pipeline !== "number") return parseGitlab(mr.stdout, null);
   const ci = await glab(root, ["ci", "get", "-p", String(pipeline), "-F", "json"], env, signal);
-  return parseGitlab(mr.stdout, failure("glab", ci) ? null : ci.stdout);
+  const lost = failure("glab", ci);
+  if (!lost) return parseGitlab(mr.stdout, ci.stdout);
+  return parseGitlab(mr.stdout, null, lost.ok ? "glab could not read the pipeline" : lost.error);
 }
 
 /** The open review for `branch` of the checkout at `root`; null when the branch has none. Never rejects. */

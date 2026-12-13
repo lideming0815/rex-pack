@@ -12,7 +12,7 @@ export interface Checkout {
   dirty: number;
   origin: string | null;
   delta: Delta | null;
-  state: "git" | "plain" | "missing";
+  state: "git" | "plain" | "missing" | "unreadable";
 }
 
 /** Lines the checkout adds and removes, committed or not, since it left `base`; from HEAD alone when `base` is null. */
@@ -80,10 +80,10 @@ export async function readCheckout(workdir: string, env: NodeJS.ProcessEnv, sign
     "--no-textconv",
     ...(base ? ["--merge-base", TRUNK] : ["HEAD"]),
   );
-  const parsed = status.code === 0 ? parseStatus(status.stdout) : none;
+  if (status.code !== 0) return { ...place, ...none, state: "unreadable" };
   return {
     ...place,
-    ...parsed,
+    ...parseStatus(status.stdout),
     origin: origin.code === 0 ? origin.stdout.trim() || null : null,
     delta: diff.code === 0 ? { ...parseShortstat(diff.stdout), base } : null,
   };

@@ -1195,6 +1195,37 @@ test("a question is answered from outside the pane unless one of its answers is 
   );
 });
 
+test("PTY: a secret answer under an ID an open question shares is neither logged nor shown", async (t) => {
+  if (!HAS_PTY) return t.skip("Python 3 PTY unavailable");
+  const question = {
+    nativeId: "ask",
+    method: "item/tool/requestUserInput",
+    kind: "question",
+    blocking: true,
+    title: "Settings",
+    questions: [
+      { id: "q1", text: "Favourite colour?", secret: false },
+      { id: "q1", text: "API key?", secret: true },
+    ],
+  };
+  const f = hostJob(
+    t,
+    { turns: [{ requests: [question], report: "done" }] },
+    { terminal: true, cols: 100, env: { LC_ALL: "en_US.UTF-8" } },
+  );
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const row = await f.send();
+  await until(() => (f.screen().includes("Favourite colour?") ? true : undefined));
+  await f.rex.type("pane-1", "teal\r");
+  await until(() => (f.screen().includes("API key?") ? true : undefined));
+  const secret = "sk-shared-id-secret-7171";
+  await f.rex.type("pane-1", `${secret}\r`);
+  assert.equal((await f.wait(row)).status, "done");
+  assert.ok(!JSON.stringify(f.events()).includes(secret), "the secret is in the event log");
+  assert.ok(!f.screen().includes(secret), "the secret is on the screen");
+  assert.ok(!readFileSync(join(f.jobDir, "screen.txt"), "utf8").includes(secret), "the secret is in the saved screen");
+});
+
 test("PTY: a question with a secret answer, then an approval with y; the secret is never echoed", async (t) => {
   if (!HAS_PTY) return t.skip("Python 3 PTY unavailable");
   const question = {

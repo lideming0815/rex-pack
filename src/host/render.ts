@@ -1,7 +1,7 @@
 import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { type Approvals, PROVIDER_LABELS } from "../protocol/common.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
-import type { Failure, ToolKind, ToolProgress } from "../protocol/session.ts";
+import { asksSecret, type Failure, type ToolKind, type ToolProgress } from "../protocol/session.ts";
 import * as fmt from "../ui/format.ts";
 import { answeredOf, type Resolved, renderRequest, renderResolved } from "./render-request.ts";
 
@@ -14,6 +14,8 @@ type RenderOptions = PaneOptions;
 export interface ViewSources {
   turnInput?: (turn: number) => string | null;
   reportTitle?: (turn: number) => string | null;
+  /** Where the report a turn saved is kept: the turn's own copy, which a later turn never overwrites. */
+  reportPath?: (turn: number) => string | null;
 }
 const { bold, cyan, dim, displayWidth, formatClock, formatDuration, green, red, renderBox } = fmt;
 const { MAX_CONTENT_WIDTH, MIN_LIVE_WIDTH, SPINNER_ASCII, SPINNER_UTF8, renderProgressBar, shortenPath } = fmt;
@@ -107,6 +109,7 @@ type FinishOutcome = {
   status: "completed" | "interrupted" | "failed";
   reportSaved: boolean;
   reportTitle?: string | undefined;
+  reportPath?: string | undefined;
   failure?: Failure | undefined;
   durationMs: number | null;
 };
@@ -233,13 +236,14 @@ function reduceTool(state: ViewState, event: Extract<LogEvent, { type: "tool" }>
     inProgress.set(event.id, defined({ id: event.id, startedAtMs, kind, summary, paths, progress }));
     return { state: { ...state, inProgress, responding: false }, commit: [] };
   }
-  if (state.askTools.has(event.id)) {
+  const noMatches = event.noMatches === true;
+  const failed = !noMatches && (event.status === "failed" || (event.exitCode !== undefined && event.exitCode !== 0));
+  // The question's card already showed what its tool did; a failure is always shown.
+  if (state.askTools.has(event.id) && !failed) {
     const completedIds = new Set(state.completedIds).add(event.id);
     return { state: { ...state, inProgress, completedIds, responding: false }, commit: [] };
   }
   const durationMs = event.durationMs ?? (prev && atMs !== null ? Math.max(0, atMs - prev.startedAtMs) : undefined);
-  const noMatches = event.noMatches === true;
-  const failed = !noMatches && (event.status === "failed" || (event.exitCode !== undefined && event.exitCode !== 0));
   const { exitCode } = event;
   const action = defined<FinishedAction>({ id: event.id, failed, kind, summary, paths, exitCode, durationMs });
   if (noMatches) action.noMatches = true;
@@ -274,10 +278,12 @@ function reduceResolved(state: ViewState, event: Extract<LogEvent, { type: "requ
 
 const TURN_LABELS = { pane: "typed here", retry: "retry", resume: "resume" } as const;
 
-/** The tool a question arrived through: the latest one still running that says nothing about itself. */
-function askToolFor(state: ViewState): string | undefined {
+/** The tool a question arrived through: the one its request names, else the only one running that says nothing. */
+function askToolFor(state: ViewState, request: PendingRequest): string | undefined {
+  if (state.inProgress.has(request.nativeId)) return request.nativeId;
   const silent = [...state.inProgress.values()].filter((a) => (a.kind ?? "other") === "other" && !a.summary);
-  return silent.at(-1)?.id;
+  // ponytail: with two candidates nothing says which asked, so neither is hidden; a tool ID on the request would.
+  return silent.length === 1 ? silent[0]?.id : undefined;
 }
 
 export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSources = {}): Reduced {
@@ -327,9 +333,9 @@ export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSour
     case "request.opened": {
       const { request } = event;
       const pendingRequests = new Map(state.pendingRequests).set(request.id, request);
-      const asking = request.kind === "question" ? askToolFor(state) : undefined;
+      const asking = request.kind === "question" ? askToolFor(state, request) : undefined;
       const askTools = asking ? new Set(state.askTools).add(asking) : state.askTools;
-      const secretAsked = state.secretAsked || (request.questions ?? []).some((q) => q.secret);
+      const secretAsked = state.secretAsked || asksSecret(request);
       const blocks = request.blocking && request.kind !== "elicitation";
       const afterNarration = request.kind !== "elicitation" ? false : state.afterNarration;
       const phase = blocks ? "blocked" : state.phase;
@@ -344,6 +350,8 @@ export function reduceEvent(state: ViewState, event: LogEvent, sources: ViewSour
       const outcome: FinishOutcome = { status: event.status, reportSaved: event.report !== null, durationMs };
       const reportTitle = event.report === null || state.secretAsked ? null : sources.reportTitle?.(event.turn);
       if (reportTitle) outcome.reportTitle = reportHeadline(reportTitle);
+      const reportPath = reportTitle ? sources.reportPath?.(event.turn) : null;
+      if (reportPath) outcome.reportPath = reportPath;
       if (event.failure !== undefined) outcome.failure = event.failure;
       const phase = event.status === "completed" ? "done" : "failed";
       const next: ViewState = { ...state, ...quiet(), completedIds: new Set(), waiting: undefined, phase };
@@ -474,12 +482,12 @@ function renderAction(action: FinishedAction, opts: RenderOptions): string {
   return truncateWidth(left, width, utf8);
 }
 /** The report by name, linked to the file where the terminal renders links, then its first line. */
-function reportLine(title: string, opts: RenderOptions): string {
+function reportLine(title: string, path: string | undefined, opts: RenderOptions): string {
   const name = "result.md";
   const lead = `${opts.utf8 ? "📄 " : ""}${name}${sepOf(opts)}`;
   const text = truncateWidth(singleLine(title), Math.max(1, contentWidthOf(opts) - 4 - displayWidth(lead)), opts.utf8);
-  const link = opts.jobDir && opts.color && contentWidthOf(opts) >= 24;
-  const linked = link ? fmt.hyperlink(name, `file://${encodeURI(`${opts.jobDir}/${name}`)}`) : name;
+  const link = path && opts.color && contentWidthOf(opts) >= 24;
+  const linked = link ? fmt.hyperlink(name, `file://${encodeURI(path)}`) : name;
   return `${lead.replace(name, linked)}${text}`;
 }
 function renderFinishCard(outcome: FinishOutcome, opts: RenderOptions): string {
@@ -500,7 +508,7 @@ function renderFinishCard(outcome: FinishOutcome, opts: RenderOptions): string {
   }
   if (status !== "failed" && dur !== null) parts.push(dim(dur, color));
   const borderColor = status === "completed" ? "green" : status === "interrupted" ? "yellow" : "red";
-  if (outcome.reportTitle) note = reportLine(outcome.reportTitle, opts);
+  if (outcome.reportTitle) note = reportLine(outcome.reportTitle, outcome.reportPath, opts);
   const lines = note !== undefined ? [parts.join(sepOf(opts)), note] : [parts.join(sepOf(opts))];
   return renderBox(lines, { ...boxBase(opts), borderColor, fit: true, wrap: status === "failed" });
 }

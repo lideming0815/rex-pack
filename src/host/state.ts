@@ -298,6 +298,7 @@ export const readTurnInput = (hostDir: string, turn: number): string | null =>
 export const viewSources = (hostDir: string): ViewSources => ({
   turnInput: (turn) => attempt(() => readTurnInput(hostDir, turn)) ?? null,
   reportTitle: (turn) => attempt(() => fs.readFileSync(snapshotPath(hostDir, turn), "utf8")) ?? null,
+  reportPath: (turn) => snapshotPath(hostDir, turn),
 });
 
 /** Copy the job's result.md, when newer than `acceptedAt` and unchanged while read, into the turn's folder. */

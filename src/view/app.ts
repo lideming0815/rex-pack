@@ -211,13 +211,17 @@ export function runPanel(deps: PanelDeps): Promise<number> {
   let groups: Group[] = [];
   let tick = 0;
   let busy = false;
+  let closed = false;
+  const leaving = new AbortController();
   const screen = (): Screen => ({
     width: output.columns ?? 100,
     height: output.rows ?? 30,
     color: deps.color,
     timeZone: deps.timeZone,
   });
+  // INVARIANT: nothing is written once the panel has left the alternate screen, whatever was still under way.
   const draw = () => {
+    if (closed) return;
     const lines = renderFrame(frameOf(groups, ui, deps, screen(), tick), screen());
     // Each line is cleared before it is written: clearing after a full-width line would erase its last column.
     output.write(`\x1b[?2026h\x1b[H${lines.map((line) => `\x1b[2K${line}\x1b[0m`).join("\r\n")}\x1b[?2026l`);
@@ -226,8 +230,8 @@ export function runPanel(deps: PanelDeps): Promise<number> {
     if (busy) return;
     busy = true;
     try {
-      if (remote) await loader.remote();
-      groups = await loader.local();
+      if (remote) await loader.remote(leaving.signal);
+      groups = await loader.local(leaving.signal);
       if (remote && ui.toast === "正在刷新…") ui = { ...ui, toast: null };
     } catch (error) {
       ui = { ...ui, toast: `读取失败：${error instanceof Error ? error.message : String(error)}` };
@@ -238,6 +242,9 @@ export function runPanel(deps: PanelDeps): Promise<number> {
   };
   return new Promise((done) => {
     const close = (code: number) => {
+      if (closed) return;
+      closed = true;
+      leaving.abort();
       clearInterval(timer);
       input.off("data", onData);
       output.off("resize", draw);
@@ -263,6 +270,7 @@ export function runPanel(deps: PanelDeps): Promise<number> {
     };
     const onData = (chunk: Buffer | string) => {
       for (const key of parseKeys(chunk.toString())) {
+        if (closed) return;
         const reduced = pressKey(ui, key, compose(groups, ui, deps, screen()));
         ui = reduced.ui;
         if (reduced.effect) void run(reduced.effect);

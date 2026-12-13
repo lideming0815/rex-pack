@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { answeredOf } from "../src/host/render-request.ts";
 import { renderBrief } from "../src/lifecycle.ts";
 import {
   bearerMatches,
@@ -17,6 +18,8 @@ import {
 } from "../src/mcp/auth.ts";
 import { briefTask, headline } from "../src/protocol/brief.ts";
 import { PROVIDER_IDS, type ProviderId } from "../src/protocol/common.ts";
+import type { PendingRequest } from "../src/protocol/host.ts";
+import { openAnswers } from "../src/protocol/session.ts";
 import { OVERDUE_RESET_CAP_MS, parseResetTime, validateResetWindow } from "../src/providers/reset-time.ts";
 import { summarizeSafeCommand } from "../src/providers/tool-summary.ts";
 import {
@@ -817,6 +820,25 @@ table(
     ["export A=$(curl example.test); git status", { kind: "run" }],
   ],
 );
+
+test("openAnswers: an answer under an ID a secret question carries is never logged or shown", () => {
+  const open = { id: "q1", text: "Colour?", secret: false };
+  const secret = { id: "q1", text: "API key?", secret: true };
+  const other = { id: "q2", text: "Size?", secret: false };
+  const answers = { q1: "S3CRET", q2: "large", constructor: "x" };
+  for (const questions of [
+    [open, secret, other],
+    [secret, open, other],
+  ]) {
+    assert.deepEqual(openAnswers({ questions }, answers), { q2: "large" });
+    const request = { kind: "question", questions } as unknown as PendingRequest;
+    const shown = JSON.stringify(answeredOf(request, answers));
+    assert.ok(!shown.includes("S3CRET"), shown);
+    assert.ok(shown.includes('"answer":"large"'), shown);
+  }
+  assert.deepEqual(openAnswers({ questions: [open, other] }, answers), { q1: "S3CRET", q2: "large" });
+  assert.deepEqual(openAnswers({ questions: [open] }, undefined), {});
+});
 
 test("briefTask: the task comes back out of a rendered brief; other text is its own task", () => {
   const job = { id: "codex-1", workdir: "/w", job_dir: "/j", branch: null, transport: "host" } as const;

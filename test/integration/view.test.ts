@@ -1,19 +1,20 @@
 // `rex-pack view`: the session panel over a real state folder, real git checkouts, and scripted gh, glab and rex.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Job, Store } from "../../src/store.ts";
 import { displayWidth } from "../../src/ui/format.ts";
-import { compose, frameOf, parseKeys, pressKey, startUi, type Ui } from "../../src/view/app.ts";
+import { compose, frameOf, parseKeys, pressKey, runPanel, startUi, type Ui } from "../../src/view/app.ts";
 import { parseShortstat } from "../../src/view/checkout.ts";
 import { forgeOf, parseGithub, parseGitlab } from "../../src/view/ci.ts";
 import { Loader } from "../../src/view/load.ts";
 import { summarizeChecks } from "../../src/view/model.ts";
 import { renderFrame } from "../../src/view/render.ts";
-import { JobReader } from "../../src/view/sources.ts";
+import { JobReader, scanMaterials } from "../../src/view/sources.ts";
 import { fakeRexCli } from "../helpers/fake-rex-cli.ts";
 
 const DIST_CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
@@ -95,6 +96,10 @@ function world(t: TestContext) {
     writeFileSync(join(dir, "events.jsonl"), `${lines.join("\n")}\n`);
     writeFileSync(join(dir, "spec.json"), JSON.stringify({ approvals: "full-access" }));
   };
+  const snapshot = (id: string, turn: number, text: string) => {
+    mkdirSync(join(state, "hosts", id, "turns", String(turn)), { recursive: true });
+    writeFileSync(join(state, "hosts", id, "turns", String(turn), "result.md"), text);
+  };
   const view = (args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> =>
     new Promise((resolve) => {
       const child = spawn(process.execPath, [DIST_CLI, "view", ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -103,7 +108,7 @@ function world(t: TestContext) {
       child.stderr.on("data", (data) => (stderr += data));
       child.on("close", (code) => resolve({ code, stdout, stderr }));
     });
-  return { root, state, home, env, rex, git, repo, forge, store, job, events, view };
+  return { root, state, home, env, rex, git, repo, forge, store, job, events, snapshot, view };
 }
 
 const QUESTION = {
@@ -123,6 +128,18 @@ const QUESTION = {
     questions: [{ id: "q1", text: "Which branch?", secret: false }],
   },
 };
+
+const turnStart = (turn: number, by = "cli") => [
+  { type: "turn.accepted", turn, commandId: `c${turn}`, by },
+  { type: "turn.started", turn, nativeTurnId: `n${turn}`, effective: {} },
+];
+const turnEnd = (turn: number) => ({
+  type: "turn.ended",
+  turn,
+  status: "completed",
+  report: { sha256: "0".repeat(64), mtime: 1 },
+});
+const hostJob = { transport: "host", turn: 1 } as const;
 
 test("view --once: a session's workers by checkout, with review, checks, state and material", async (t) => {
   const w = world(t);
@@ -313,6 +330,196 @@ test("view: a checkout shows the lines it adds and removes since it left the def
   ui = pressKey(ui, "down", compose(groups, ui, deps, screen)).ui;
   assert.match(page(ui), /\n改动 \+1 -1 · 1 个文件\n只算未提交的修改/);
   assert.ok(renderFrame(frameOf(groups, ui, { ...deps, loader }, screen, 0), screen)[1]?.includes("\x1b[32m+1,202"));
+});
+
+test("view: a worker's state follows its log before any wait has caught the row up", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  const mine = { worker_session: session.sessionId, ...hostJob };
+  w.job("asks", app, { ...mine, status: "running", finished_at: null });
+  const look = async () => (await w.view(["--session", session.sessionId])).stdout;
+  w.events("asks", [...turnStart(1), QUESTION]);
+  let shown = await look();
+  assert.match(shown, /1 个没结束/);
+  assert.match(shown, /\? Codex +asks +等 Owner · 提问：Which branch\? +已工作/);
+  const answered = { type: "request.resolved", id: "r1", outcome: "answer", by: "pane" };
+  w.events("asks", [...turnStart(1), QUESTION, answered]);
+  assert.match(await look(), /Codex +asks +运行中/);
+  w.snapshot("asks", 1, "# All done\n");
+  w.events("asks", [...turnStart(1), QUESTION, answered, turnEnd(1)]);
+  shown = await look();
+  assert.match(shown, /都已结束/);
+  assert.match(shown, /✓ Codex +asks +All done +.+前/);
+  assert.equal(w.store.get("asks").status, "running", "the panel wrote to the job index");
+});
+
+test("view: a report is read from its own turn, and never quoted when the turn asked for a secret", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  const mine = { worker_session: session.sessionId, ...hostJob };
+  const secret = { ...QUESTION.request, questions: [{ id: "q2", text: "API key?", secret: true }] };
+  w.job("kept-secret", app, { ...mine, report: "TOP-SECRET-X\n" });
+  w.snapshot("kept-secret", 1, "TOP-SECRET-X\n");
+  w.events("kept-secret", [
+    ...turnStart(1),
+    { type: "request.opened", request: secret },
+    { type: "request.resolved", id: "r1", outcome: "answer", by: "pane" },
+    turnEnd(1),
+  ]);
+  // The turn typed into the pane afterwards overwrote result.md; the row still stands at turn 1.
+  const two = w.job("two-turns", app, { ...mine, report: "second edition\n" });
+  w.snapshot("two-turns", 1, "first edition\n");
+  w.snapshot("two-turns", 2, "second edition\n");
+  w.events("two-turns", [...turnStart(1), turnEnd(1), ...turnStart(2, "pane"), turnEnd(2)]);
+
+  const shown = await w.view(["--session", session.sessionId]);
+  const line = (text: string) => shown.stdout.split("\n").find((each) => each.includes(text)) ?? "";
+  assert.match(line("two-turns"), /first edition +.+第 1 轮$/);
+  assert.ok(!shown.stdout.includes("TOP-SECRET-X"), "a secret turn's report is quoted in the overview");
+  assert.match(line("kept-secret"), /已交回/);
+
+  const reader = new JobReader(w.state, w.home);
+  const first = join(w.state, "hosts", "two-turns", "turns", "1", "result.md");
+  assert.deepEqual(reader.reports(two), [{ label: "第 1 轮", path: first }]);
+  const replay = reader.transcript(two, { width: 80, color: true, utf8: true, timeZone: "UTC" }).join("\n");
+  assert.ok(replay.includes(`file://${first}`), "turn 1's finish card links to its own snapshot");
+  assert.ok(!replay.includes(`file://${join(two.job_dir, "result.md")}`));
+});
+
+test("view: the transcript shows what an approval was for, and every tool a question cannot claim", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  const job = w.job("replayed", app, { worker_session: session.sessionId, ...hostJob });
+  const tool = (id: string, status: string) => ({ type: "tool", nativeTurnId: "n1", id, status, title: id });
+  const approval = { ...QUESTION.request, kind: "command", title: "Run command", command: "git push origin main" };
+  const { questions: _, ...command } = approval;
+  w.events("replayed", [
+    ...turnStart(1),
+    { type: "request.opened", request: command },
+    { type: "request.resolved", id: "r1", outcome: "approve", by: "pane" },
+    tool("ask", "started"),
+    tool("other", "started"),
+    { type: "request.opened", request: { ...QUESTION.request, id: "r2", nativeId: "form" } },
+    tool("other", "completed"),
+    { type: "request.resolved", id: "r2", outcome: "answer", by: "pane", answers: { q1: "main" } },
+    tool("ask", "completed"),
+    turnEnd(1),
+  ]);
+  const replay = new JobReader(w.state, w.home)
+    .transcript(job, { width: 80, color: false, utf8: true, timeZone: "UTC" })
+    .join("\n");
+  assert.match(replay, /git push origin main[\s\S]*r1 approve/, "the approved command is not replayed");
+  assert.ok(!/to approve|to decline/.test(replay), "a replayed card offers keys to press");
+  // Nothing says which of the two running tools asked, so neither is taken for the question's own.
+  assert.deepEqual(replay.match(/\S+ 🔧 Ran tool/gu), ["✅ 🔧 Ran tool", "✅ 🔧 Ran tool"], replay);
+  assert.match(replay, /Which branch\? → main/);
+
+  const solo = w.job("solo", app, { worker_session: session.sessionId, ...hostJob });
+  w.events("solo", [...turnStart(1), tool("ask", "started"), QUESTION, tool("ask", "failed")]);
+  const failed = new JobReader(w.state, w.home).transcript(solo, { width: 80, color: false, utf8: true });
+  assert.match(failed.join("\n"), /❌ 🔧 Ran tool/, "the question's own tool failed without a trace");
+});
+
+test("view: what git, the forge or the state folder cannot tell is not shown as clean, absent or an error", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const mine = { worker_session: session.sessionId };
+  const look = async () => {
+    const shown = await w.view(["--session", session.sessionId]);
+    assert.equal(shown.code, 0, shown.stderr);
+    return (text: string) => shown.stdout.split("\n").find((each) => each.includes(text)) ?? "";
+  };
+  const fresh = join(w.root, "fresh-state");
+  const empty = spawnSync(process.execPath, [DIST_CLI, "view", "--session", session.sessionId], {
+    env: { ...w.env, REX_PACK_STATE_DIR: fresh },
+    encoding: "utf8",
+  });
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.match(empty.stdout, /还没有派出子会话/);
+  assert.ok(!existsSync(join(fresh, "jobs.sqlite")), "looking created the job index");
+
+  const app = w.repo("app", "git@github.com:acme/app.git");
+  w.git(app, "checkout", "-q", "-b", "feat/x");
+  const lab = w.repo("lab", "git@gitlab.example:acme/lab.git");
+  w.git(lab, "checkout", "-q", "-b", "fix/y");
+  const [head, other] = [w.git(lab, "rev-parse", "HEAD"), "b".repeat(40)];
+  w.job("in-app", app, mine);
+  w.job("in-lab", lab, mine);
+  const pr = { number: 7, state: "OPEN", isDraft: false, url: "https://github.com/acme/app/pull/7" };
+  w.forge("gh", {
+    "pr view feat/x": {
+      ...pr,
+      ...{
+        title: "Fix no pull requests found message",
+        headRefName: "feat/x",
+        headRefOid: w.git(app, "rev-parse", "HEAD"),
+      },
+      statusCheckRollup: [],
+    },
+  });
+  const mr = { iid: 12, state: "opened", title: "Fix y", web_url: "http://gitlab.example/mr/12", sha: head };
+  const pipeline = { id: 5, status: "failed", sha: other, ref: "refs/merge-requests/12/merge" };
+  const green = { ...pipeline, jobs: [{ name: "build", status: "success" }] };
+  w.forge("glab", { "mr view fix/y": { ...mr, head_pipeline: pipeline }, "ci get -p": green });
+  let line = await look();
+  assert.match(line("app 🌿"), /PR #7 open/, "a title that reads like gh's error hid the pull request");
+  assert.match(line("lab 🌿"), /MR !12 open · 流水线 ✕ 整体失败 ⚠ 检查跑在另一提交$/);
+  w.forge("glab", { "mr view fix/y": { ...mr, head_pipeline: { ...pipeline, status: "success", sha: head } } });
+  line = await look();
+  assert.match(line("lab 🌿"), /MR !12 open · 流水线 任务列表读不出$/);
+  w.forge("glab", { "mr view fix/y": { ...mr, head_pipeline: null } });
+  assert.match((await look())("lab 🌿"), /MR !12 open · 流水线 没有检查项$/);
+
+  writeFileSync(join(lab, "dirty.txt"), "x");
+  w.forge("git", {});
+  line = await look();
+  assert.match(line("▾ lab") || line("> lab"), /lab git 状态读不出/);
+  assert.ok(!/干净|游离|没有提交/.test(line("▾ lab") || line("> lab")));
+});
+
+test("view: material is read below the repository only, and closing the panel stops its drawing", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  w.job("job-1", app, { worker_session: session.sessionId });
+  const outside = join(w.root, "outside");
+  for (const dir of [outside, join(app, "notes", "inside")]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(outside, "private.md"), "about job-1");
+  writeFileSync(join(app, "notes", "inside", "plan.md"), "about job-1");
+  symlinkSync(outside, join(app, "notes", "linked"));
+  assert.deepEqual(
+    scanMaterials(app, ["notes/*"], ["job-1"]).map((material) => material.file),
+    ["plan.md"],
+  );
+
+  const reader = new JobReader(w.state, w.home);
+  const gate = Promise.withResolvers<void>();
+  const scope = async () => {
+    await gate.promise;
+    return { session: session.sessionId, blocks: new Set<string>() };
+  };
+  const loader = new Loader({ store: w.store, reader, env: w.env, scope, materials: [] });
+  const written: string[] = [];
+  const noop = () => undefined;
+  const input = Object.assign(new EventEmitter(), { setRawMode: noop, resume: noop, pause: noop });
+  const output = Object.assign(new EventEmitter(), {
+    columns: 80,
+    rows: 24,
+    write: (chunk: string) => written.push(chunk),
+  });
+  const actions = { focus: async () => false, open: async () => false };
+  const deps = { loader, reader, from: null, title: "owner", materialsNamed: false, timeZone: "UTC" };
+  const closed = runPanel({ ...deps, input, output, actions, color: false } as never);
+  input.emit("data", "q");
+  assert.equal(await closed, 0);
+  gate.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const left = written.findIndex((chunk) => chunk.includes("\x1b[?1049l"));
+  assert.ok(left >= 0, "the panel never left the alternate screen");
+  assert.deepEqual(written.slice(left + 1), [], "the panel drew after it closed");
 });
 
 test("view: keys, forges and check summaries", () => {

@@ -40,7 +40,8 @@ export class Loader {
   async local(signal?: AbortSignal): Promise<Group[]> {
     this.scope ??= await this.deps.scope();
     const scope = this.scope;
-    const jobs = this.deps.store.list().filter((job) => inSession(job, scope));
+    const listed = this.deps.store.list().filter((job) => inSession(job, scope));
+    const jobs = listed.map((job) => this.deps.reader.observed(job));
     const workdirs = [...new Set(jobs.map((job) => job.workdir))];
     const checkouts = await Promise.all(workdirs.map((workdir) => readCheckout(workdir, this.deps.env, signal)));
     const byWorkdir = new Map(workdirs.map((workdir, index) => [workdir, checkouts[index] as Checkout]));

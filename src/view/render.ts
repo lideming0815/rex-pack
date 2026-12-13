@@ -2,6 +2,7 @@
 import * as fmt from "../ui/format.ts";
 import type { Delta } from "./checkout.ts";
 import {
+  checkedElsewhere,
   type Group,
   type Item,
   isActive,
@@ -63,10 +64,11 @@ function reviewText(group: Group, tick: number, color: boolean): string {
   const found = review.review;
   if (found === null) return dim("没有 PR", color);
   const github = found.kind === "PR";
-  const checks = summarizeChecks(found.checks);
+  const checks = summarizeChecks(found.checks, found);
   const text = `${github ? "CI" : "流水线"} ${checks.state === "running" ? `${spinner(tick)} ` : ""}${checks.text}`;
   const paint = { pass: green, fail: red, running: cyan, none: dim }[checks.state];
-  const stale = staleReview(group) ? yellow(" ⚠ 非当前提交", color) : "";
+  const elsewhere = checkedElsewhere(found) ? " ⚠ 检查跑在另一提交" : "";
+  const stale = yellow(staleReview(group) ? " ⚠ 非当前提交" : elsewhere, color);
   const state = `${found.state}${found.draft ? " draft" : ""}`;
   return `${found.kind} ${github ? "#" : "!"}${found.number} ${state} · ${paint(text, color)}${stale}`;
 }
@@ -89,12 +91,8 @@ function groupLine(group: Group, frame: Frame, s: Screen): string {
     faint(c.head?.slice(0, 8) ?? "没有提交"),
     faint(c.dirty ? `${c.dirty} 个文件未提交` : "干净"),
   ].filter(Boolean);
-  const state =
-    c.state === "missing"
-      ? faint("目录已不存在")
-      : c.state === "plain"
-        ? faint("不是 git 仓库")
-        : git.join(faint(" · "));
+  const other = { missing: "目录已不存在", plain: "不是 git 仓库", unreadable: "git 状态读不出" };
+  const state = c.state === "git" ? git.join(faint(" · ")) : faint(other[c.state]);
   return spread(`▾ ${bold(singleLine(c.name), s.color)} ${state}`, reviewText(group, frame.tick, s.color), s.width);
 }
 

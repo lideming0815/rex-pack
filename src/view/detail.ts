@@ -1,7 +1,7 @@
 // The lower half of the panel: what the selected checkout or job has to show, as lines that fit the width.
 import { briefPath } from "../jobfiles.ts";
 import * as fmt from "../ui/format.ts";
-import { type Group, type Item, type Material, type Row, staleReview } from "./model.ts";
+import { checkedElsewhere, type Group, type Item, type Material, type Row, staleReview } from "./model.ts";
 import { deltaText } from "./render.ts";
 import { type JobReader, materialsFor } from "./sources.ts";
 
@@ -66,8 +66,10 @@ const CHECK_NOTES = { pass: "", fail: "失败", running: "运行中", manual: "�
 function reviewLines(group: Group, o: DetailOptions): string[] {
   const { review, checkout } = group;
   if (review === "pending") return [dim("正在查询 PR 和 CI…", o.color)];
-  if (review === "none")
-    return [dim(checkout.branch ? "origin 不是 GitHub 或 GitLab，不查 PR" : "没有分支，不查 PR", o.color)];
+  if (review === "none") {
+    const none = checkout.branch ? "origin 不是 GitHub 或 GitLab，不查 PR" : "没有分支，不查 PR";
+    return [dim(checkout.state === "unreadable" ? "git 没有给出这个仓库的状态，不查 PR" : none, o.color)];
+  }
   if (!review.ok) return [red(`PR 状态不可用：${fmt.singleLine(review.error)}`, o.color)];
   const found = review.review;
   if (found === null) return [dim(`分支 ${checkout.branch} 在 origin 上没有打开的 PR`, o.color)];
@@ -81,6 +83,16 @@ function reviewLines(group: Group, o: DetailOptions): string[] {
     const [local, remote] = [checkout.head?.slice(0, 8), found.headSha.slice(0, 8)];
     lines.push(yellow(`⚠ 本地 HEAD ${local} 不是检查所跑的提交 ${remote}，CI 结果不对应当前代码`, o.color));
   }
+  const say = (text: string, paint: typeof red) =>
+    lines.push(...wrapWidth(text, o.width).map((l) => paint(l, o.color)));
+  if (checkedElsewhere(found)) {
+    const [ran, head] = [found.checkedSha.slice(0, 8), found.headSha.slice(0, 8)];
+    say(`⚠ 检查跑在 ${ran}，不是 ${found.kind} 的头提交 ${head}（合并结果流水线，或流水线还没跟上）`, yellow);
+  }
+  const failing = found.checks.some((check) => check.state === "fail");
+  if (found.verdict === "fail" && !failing)
+    say("✕ 流水线整体失败，失败的任务不在下面的列表里（可能在下游流水线）", red);
+  if (found.checksError) say(`任务列表读不出：${fmt.singleLine(found.checksError)}`, red);
   lines.push("", found.checks.length ? "检查项" : dim("没有检查项", o.color));
   for (const check of found.checks) {
     const mark = CHECK_MARKS[check.state];
@@ -146,7 +158,10 @@ function jobDetail(item: Item, row: Row, reader: JobReader, o: DetailOptions): D
   if (o.tab === 1) {
     const reports = reader.reports(job);
     const shown = reports[o.step];
-    if (!shown) return { tabs: JOB_TABS, lines: [dim("还没有报告", o.color)], steps: 0, file: null };
+    if (!shown) {
+      const lost = job.status === "done" && job.transport === "host" ? `第 ${job.turn} 轮的报告副本缺失` : "还没有报告";
+      return { tabs: JOB_TABS, lines: [dim(lost, o.color)], steps: 0, file: null };
+    }
     const turns = reports.length > 1 ? ` · ${o.step + 1}/${reports.length} · [ ] 翻看其他轮` : "";
     const text = reader.text(shown.path);
     const lines = [dim(`${shown.label}${turns}`, o.color), ...body(text ?? "（读不到这份报告）", o.width)];

@@ -1,4 +1,5 @@
 // `rex-pack view`: the read-only panel of a Rex session's workers, grouped by the checkout they work in.
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -24,7 +25,7 @@ const HELP: HelpDoc = {
           command: "view",
           args: "[--session ID_OR_LABEL] [--from BLOCK] [--materials GLOB]... [--once]",
           summary:
-            "Show the workers of the session (default: the one holding --from or REX_BLOCK). --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*', whose files are listed when they mention a job. --once prints the panel and exits; so does output that is not a terminal.",
+            "Show the workers of the session (default: the one holding --from or REX_BLOCK). --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*': a folder with a file that mentions a job is listed whole, the files that mention it first. --once prints the panel and exits; so does output that is not a terminal.",
         },
       ],
     },
@@ -87,7 +88,15 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
     });
     const stateDir = stateRoot();
     const reader = new JobReader(stateDir, homedir());
-    const store = Store.readOnly(join(stateDir, "jobs.sqlite"));
+    // Before the first launch there is no job index: that is an empty list, looked for again on each refresh.
+    const index = join(stateDir, "jobs.sqlite");
+    const held: { store?: Store } = {};
+    const list = () => {
+      if (!existsSync(index)) return [];
+      held.store ??= Store.readOnly(index);
+      return held.store.list();
+    };
+    const store = { list };
     const materials = values.materials ?? [];
     const loader = new Loader({ store, reader, env, scope, materials });
     const shared = {
@@ -114,7 +123,7 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
       };
       return await runPanel(panel);
     } finally {
-      store.close();
+      held.store?.close();
     }
   } catch (error) {
     io.stderr.write(`rex-pack view: ${error instanceof Error ? error.message : String(error)}\n`);

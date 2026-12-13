@@ -1,5 +1,5 @@
 import type * as proto from "../protocol/host.ts";
-import type { Decision, RequestDraft } from "../protocol/session.ts";
+import { type Decision, openAnswers, type RequestDraft } from "../protocol/session.ts";
 import type { EventLog } from "./eventlog.ts";
 import { STOPPED } from "./retry.ts";
 
@@ -41,12 +41,9 @@ function answerMatches(request: proto.PendingRequest, decision: Decision): boole
 }
 
 /** The answers safe to log: those to questions that are not secret. */
-function openAnswers(request: proto.PendingRequest, decision: Decision): { answers?: Record<string, string> } {
+function loggedAnswers(request: proto.PendingRequest, decision: Decision): { answers?: Record<string, string> } {
   if (decision.kind !== "answer") return {};
-  const open = (request.questions ?? []).filter((question) => !question.secret).map((question) => question.id);
-  const answers = Object.fromEntries(
-    open.flatMap((id) => (id in decision.answers ? [[id, decision.answers[id]!]] : [])),
-  );
+  const answers = openAnswers(request, decision.answers);
   return Object.keys(answers).length > 0 ? { answers } : {};
 }
 
@@ -160,7 +157,7 @@ export class Requests {
       const outcome = withdrawn ? "withdrawn" : decision.kind;
       const persist =
         !withdrawn && decision.kind === "approve" && decision.persist ? { persist: decision.persist } : {};
-      const answers = withdrawn ? {} : openAnswers(request, decision);
+      const answers = withdrawn ? {} : loggedAnswers(request, decision);
       host.show(host.log.append({ type: "request.resolved", id: request.id, outcome, by, ...persist, ...answers }));
     }
     entry.resolve(decision);

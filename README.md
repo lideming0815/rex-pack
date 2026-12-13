@@ -310,10 +310,14 @@ rex-pack view --materials '.owner-mode/*'             # this Rex session's worke
 Each checkout shows its branch, the lines it adds and removes since it left `origin`'s default branch
 (uncommitted edits included, untracked files not), its commit, uncommitted files, and the open pull or merge request with
 its checks (`gh` for github.com origins, `glab` for others; it warns when the checks ran on another
-commit than the one on disk). Each worker shows its task, what it is doing or what it handed back,
-and how long it has worked or when it finished. The lower half pages through the selected worker's
-task and follow-ups, its reports, its transcript, and the files under `--materials` folders that
-mention it. Enter jumps to the worker's pane or opens the pull request; the panel never answers,
+commit than the one on disk or than the request's head, and a GitLab pipeline that failed as a whole
+reads as failed even when every listed job passed). Each worker shows its task, what it is doing or
+what it handed back, and how long it has worked or when it finished; this is read from the worker's
+log, so it is current before any `wait`. The lower half pages through the selected worker's task and
+follow-ups, the report each turn saved, its transcript with what each approval was for, and the
+`--materials` folders that mention it: the files that name the worker are marked and come first, the
+folder's other files follow, and a folder that links out of the repository is not read. A report's
+first line is not quoted in the list when its turn asked for a secret. Enter jumps to the worker's pane or opens the pull request; the panel never answers,
 approves, sends, or cancels. `--once` prints it and exits.
 
 ## 🔌 MCP server

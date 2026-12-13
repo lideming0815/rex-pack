@@ -1,11 +1,12 @@
 // Approval and question cards for the worker pane, and the one line a settled request leaves behind.
 import type { PendingRequest } from "../protocol/host.ts";
-import type { ApprovalPersist } from "../protocol/session.ts";
+import { type ApprovalPersist, openAnswers } from "../protocol/session.ts";
 import * as fmt from "../ui/format.ts";
 
 const { dim, encodeGrantText, renderBox, sanitizeMultiline, singleLine, stripUnsafeControls, truncateWidth } = fmt;
 type Question = NonNullable<PendingRequest["questions"]>[number];
-type CardOptions = fmt.RenderOptions & { questionFollows?: boolean | undefined };
+/** `replay` draws a card for a request already settled: what was asked, without the keys to answer it. */
+type CardOptions = fmt.RenderOptions & { questionFollows?: boolean | undefined; replay?: boolean | undefined };
 /** One question and the answer it got; a secret answer is never carried, so it is null. */
 export type Answered = { question: string; answer: string | null };
 export type Resolved = { id: string; outcome: string; by: string; persist?: ApprovalPersist; answered?: Answered[] };
@@ -56,7 +57,7 @@ export function renderRequestCard(request: PendingRequest, opts: CardOptions): s
   const asked = inline ? [] : askedLines(request.questions ?? []);
   const head = asked.length > 0 ? [] : [encodeGrantText(request.title)];
   const body = [...head, ...requestLines(request, encodeGrantText, icons, inline), ...asked];
-  if (inline) {
+  if (inline && !opts.replay) {
     const keys = utf8 ? "⌨️  " : "";
     const wide = utf8 ? "  ·  " : " | ";
     const persist = request.persist ?? [];
@@ -82,10 +83,10 @@ export function answeredOf(
   answers?: Record<string, string>,
 ): Answered[] | undefined {
   if (request?.kind !== "question") return undefined;
+  const open = openAnswers(request, answers);
   const pairs = (request.questions ?? []).flatMap((q): Answered[] => {
     if (q.secret) return [{ question: q.text, answer: null }];
-    const answer = answers?.[q.id];
-    return answer === undefined ? [] : [{ question: q.text, answer }];
+    return Object.hasOwn(open, q.id) ? [{ question: q.text, answer: open[q.id]! }] : [];
   });
   return pairs.length > 0 ? pairs : undefined;
 }

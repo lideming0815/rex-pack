@@ -2,7 +2,7 @@
 import { PROVIDER_LABELS } from "../protocol/common.ts";
 import type { Job } from "../store.ts";
 import type { Checkout } from "./checkout.ts";
-import type { Check, ReviewLookup } from "./ci.ts";
+import type { Check, Review, ReviewLookup } from "./ci.ts";
 
 export type RowState =
   | "asking"
@@ -135,8 +135,11 @@ export interface CheckSummary {
   state: "pass" | "fail" | "running" | "none";
   text: string;
 }
-/** Three things only: passed, still running, or which check failed. Checks nobody triggered are counted apart. */
-export function summarizeChecks(checks: Check[]): CheckSummary {
+/** Three things only: passed, still running, or what failed: a check, or the run as a whole with every check green. */
+export function summarizeChecks(
+  checks: Check[],
+  whole: Partial<Pick<Review, "verdict" | "checksError">> = {},
+): CheckSummary {
   const count = (state: Check["state"]) => checks.filter((check) => check.state === state).length;
   const [pass, fail, running, manual] = [count("pass"), count("fail"), count("running"), count("manual")];
   const held = manual ? ` · ${manual} 个手动未触发` : "";
@@ -144,6 +147,8 @@ export function summarizeChecks(checks: Check[]): CheckSummary {
     const first = checks.find((check) => check.state === "fail")?.name ?? "";
     return { state: "fail", text: `✕ ${first} 失败${fail > 1 ? ` 等 ${fail} 项` : ""}` };
   }
+  if (whole.verdict === "fail") return { state: "fail", text: "✕ 整体失败" };
+  if (whole.checksError) return { state: "none", text: "任务列表读不出" };
   if (running) return { state: "running", text: `${pass}/${pass + running} 运行中${held}` };
   if (pass) return { state: "pass", text: `✓ ${pass}/${pass}${held}` };
   return { state: "none", text: manual ? `${manual} 个手动未触发` : "没有检查项" };
@@ -157,6 +162,9 @@ export const staleReview = (group: Group): boolean =>
   group.review.review !== null &&
   group.checkout.head !== null &&
   group.review.review.headSha !== group.checkout.head;
+
+/** The checks ran on another commit than the review's own head, as a merged-results pipeline does. */
+export const checkedElsewhere = (review: Review): boolean => review.checkedSha !== review.headSha;
 
 /** Groups with unfinished work first, then by latest activity; inside a group the same order. */
 export function sortGroups(groups: Group[]): Group[] {
