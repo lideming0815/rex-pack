@@ -139,11 +139,25 @@ git fetch https://github.com/boundsj/rex-pack.git main
 git push origin FETCH_HEAD:refs/heads/upstream
 git fetch origin upstream:upstream
 git switch -c upstream-sync main
-git merge --no-ff upstream
-git rm -r --ignore-unmatch .github/dependabot.yml .github/workflows/dependabot-auto-merge.yml .cursor
-npm ci && npm run check && npm test
+git merge --no-ff --no-commit upstream
+git rm -rf --ignore-unmatch .github/dependabot.yml .github/workflows/dependabot-auto-merge.yml .cursor
 ```
 
-A conflict can only be in a file listed above. Keep upstream's new meaning and put the patch back on top. Then set
-the upstream commit in `package.json`'s version, and merge the pull request with a merge commit: a squash or a
-rebase loses the common ancestor, and the next sync sees all of upstream as new.
+The merge stops before its commit, with or without conflicts. A conflict can only be in a file listed above. Keep
+upstream's new meaning and put the patch back on top. Set the version in `package.json` and in both places at the top
+of `package-lock.json` to upstream's version, `+ledger.`, and the first seven characters of `git rev-parse upstream`.
+Then commit, and only then test: before the commit the boundary test reads upstream's changes as this fork's.
+
+```sh
+git commit
+npm ci && npm run check && npm test
+git push -u origin upstream-sync
+gh pr create --repo lideming0815/rex-pack-ledger --base main --head upstream-sync
+gh pr merge upstream-sync --repo lideming0815/rex-pack-ledger --merge
+```
+
+Name the repository each time: GitHub knows this as a fork, and `gh` may otherwise open the pull request against
+upstream. Merge with a merge commit: a squash or a rebase loses the common ancestor, and the next sync sees all of
+upstream as new. Work in an ordinary folder: in a checkout under `/tmp` the host refuses to keep its state there and
+one agy test fails. A parent that pins a commit of this fork, as owner-stack's `setup.py` does with `PIN` and `TREE`,
+moves its pin afterwards.
