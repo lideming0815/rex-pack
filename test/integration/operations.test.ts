@@ -428,7 +428,13 @@ test("a launch logs the file its task came from, and the panel finds the notes b
   mkdirSync(batch, { recursive: true });
   for (const [name, text] of Object.entries({ "brief.md": "do it", "goals.md": "goals" }))
     writeFileSync(join(batch, name), text);
-  const launched = await w.ok(["launch", "-w", "claude", "--trust", "-f", "notes/one/brief.md"], as);
+  // The file is named through a link: what it was read from is logged, not the namesake beside the link.
+  const other = join(w.repo, "notes", "two");
+  mkdirSync(join(batch, "dir"));
+  mkdirSync(other);
+  writeFileSync(join(other, "brief.md"), "another");
+  symlinkSync(join(batch, "dir"), join(other, "link"));
+  const launched = await w.ok(["launch", "-w", "claude", "--trust", "-f", "notes/two/link/../brief.md"], as);
   const job = JSON.parse(launched);
   assert.equal((await w.log(["--job", job.id]))[0]?.detail.brief, join(batch, "brief.md"));
   const typed = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "do it"], as));

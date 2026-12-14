@@ -259,7 +259,8 @@ function launchOptions(v: Parsed<typeof LAUNCH>["values"]): ops.LaunchOptions {
     worker,
     workdir: v.dir ?? process.cwd(),
     task,
-    ...(file && existsSync(file) ? { brief: realpathSync(file) } : {}),
+    // `native` resolves a link before "..", as reading the file does.
+    ...(file && existsSync(file) ? { brief: realpathSync.native(file) } : {}),
     ...(v.model ? { model: v.model } : {}),
     ...(v.effort !== undefined ? { effort: v.effort } : {}),
     ...(v.speed !== undefined ? { speed: v.speed } : {}),

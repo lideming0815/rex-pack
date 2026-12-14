@@ -28,7 +28,7 @@ const HELP: HelpDoc = {
           command: "view",
           args: "[--session ID_OR_LABEL] [--from BLOCK] [--agent-session ID] [--all] [--materials GLOB]... [--once]",
           summary:
-            "Show what the agent session in --from (default: REX_BLOCK) launched or acted on, with the worktrees it made. --agent-session names one instead. --all starts with the whole Rex session, as does a pane whose agent session is not known. --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*': a folder with a file that mentions a job is listed whole, the files that mention it first. --once prints the panel and exits; so does output that is not a terminal.",
+            "Show what the agent session in --from (default: REX_BLOCK) launched or acted on, with the worktrees it made. --agent-session names one instead. --all starts with the whole Rex session, as does a pane whose agent session is not known. --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*': a folder with a job's task file (launch -f), or a file that mentions the job, is listed whole, those files first. --once prints the panel and exits; so does output that is not a terminal.",
         },
       ],
     },

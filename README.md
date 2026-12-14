@@ -322,7 +322,7 @@ reads as failed even when every listed job passed). Each worker shows its task, 
 what it handed back, and how long it has worked or when it finished; this is read from the worker's
 log, so it is current before any `wait`. The lower half pages through the selected worker's task and
 follow-ups, the report each turn saved, its transcript with what each approval was for, and the
-`--materials` folders that mention it: the files that name the worker are marked and come first, the
+`--materials` folders that hold its task file or mention it: those files are marked and come first, the
 folder's other files follow, and a folder that links out of the repository is not read. A report's
 first line is not quoted in the list when its turn asked for a secret. `[` and `]` move through the
 files, and the selected one is read in the panel itself. `o` opens it in its app: beside the Rex app
