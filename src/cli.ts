@@ -12,6 +12,7 @@ import { runLog } from "./log-cli.ts";
 import { type McpCliDeps, runMcp } from "./mcp/cli.ts";
 import * as ops from "./ops.ts";
 import { ApprovalPersist } from "./protocol/session.ts";
+import { PACKAGE_VERSION } from "./providers/shared.ts";
 import { DEFAULT_PRUNE_AGE } from "./prune.ts";
 import { cliRex, inspectBlock, sessionRex, workerPlacement } from "./rex.ts";
 import { runStack } from "./stack/cli.ts";
@@ -403,7 +404,7 @@ const COMMANDS: Record<string, Command> = {
   doctor: command({ ...LOCAL, options: { json: B } }, async (io, { values }) => {
     const report = await doctor(io.deps.env);
     if (values.json) io.print(report);
-    else io.stdout.write(`${formatDoctor(report)}\n`);
+    else io.stdout.write(`rex-pack      ${PACKAGE_VERSION}\n${formatDoctor(report)}\n`);
     return report.cli && report.server ? 0 : 1;
   }),
   workers: command({ ...LOCAL, aliases: ["providers"], options: { check: B, configured: B } }, async (io, { values }) =>
