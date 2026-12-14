@@ -12,7 +12,7 @@ import { detectRenderOptions, positiveInt } from "../ui/format.ts";
 import { type HelpDoc, renderHelp } from "../ui/help.ts";
 import { type Actions, type PanelDeps, printOnce, runPanel } from "./app.ts";
 import { Loader } from "./load.ts";
-import { type Mine, sessionsIn } from "./mine.ts";
+import { mineOf, sessionsIn } from "./mine.ts";
 import { openTarget } from "./open.ts";
 import { JobReader, type Scope } from "./sources.ts";
 
@@ -101,14 +101,14 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
     const store = { list, operations };
     const mineNow = async (): Promise<Pick<Scope, "mine" | "unknown">> => {
       const named = values["agent-session"];
-      if (named !== undefined) return { mine: { sessions: new Set([named]), pane: null } };
+      if (named !== undefined) return { mine: mineOf(new Set([named]), null, env) };
       // Asked for a whole other session, or run by the agent itself: no pane has to be looked into.
       if (from === null || (values.from === undefined && values.session !== undefined)) return {};
       const self = values.from === undefined ? findActor(env) : null;
-      if (self?.session) return { mine: { sessions: new Set([self.session]), pane: self.pane } };
+      if (self?.session) return { mine: mineOf(new Set([self.session]), self.pane, env) };
       if (list().some((job) => job.block_id === from)) return { unknown: "从子会话的窗格打开" };
-      const mine: Mine = { sessions: await sessionsIn(from, operations(), env), pane: from };
-      return mine.sessions.size ? { mine } : { unknown: "认不出当前会话" };
+      const sessions = await sessionsIn(from, operations(), env);
+      return sessions.size ? { mine: mineOf(sessions, from, env) } : { unknown: "认不出当前会话" };
     };
     const scope = async (): Promise<Scope> => {
       const [blocks, mine] = await Promise.all([openBlocks(session.sessionId, env), mineNow()]);
