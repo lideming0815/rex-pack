@@ -41,6 +41,7 @@ import {
   integration,
   isWorktreeDir,
   removeWorktree,
+  snapshot,
   type Worktree,
   worktreesRoot,
   worktreeTarget,
@@ -102,7 +103,7 @@ export async function launch(ctx: Ctx, opts: LaunchOptions): Promise<Job> {
     const opened = t.reconcile(ctx, ctx.store.updateIf(job.id, launchGuard, { block_id: started.block, detail }), {
       session: true,
     });
-    return opened.status === "launching" ? await sendBrief(ctx, t, job) : opened;
+    return opened.status === "launching" ? await sendBrief(ctx, t, job, opts.onRound) : opened;
   } finally {
     release();
   }
@@ -128,12 +129,12 @@ function failedStart(ctx: Ctx, job: Job, started: Extract<LaunchOutcome, { ok: f
 }
 
 /** SAFETY: a cancel or cleanup recorded while the pane opened wins: the brief is never sent then. */
-async function sendBrief(ctx: Ctx, t: Transport, job: Job): Promise<Job> {
+async function sendBrief(ctx: Ctx, t: Transport, job: Job, onRound?: OnRound): Promise<Job> {
   const releasePane = await jobLock(ctx, job.id);
   try {
     const current = ctx.store.get(job.id);
     if (current.status !== "launching" || stopRequested(ctx, current)) return current;
-    return await submit(ctx, t, current, t.prompt(job), current.detail, false);
+    return await submit(ctx, t, current, t.prompt(job), current.detail, false, onRound);
   } catch (e) {
     const current = ctx.store.get(job.id);
     const settledRow = t.launchFailed(ctx, current, e, stopRequested(ctx, current), job.detail);
@@ -150,7 +151,19 @@ async function sendBrief(ctx: Ctx, t: Transport, job: Job): Promise<Job> {
   }
 }
 
-function submit(ctx: Ctx, t: Transport, job: Job, text: string, detail: string | null, followUp: boolean) {
+type OnRound = NonNullable<LaunchOptions["onRound"]>;
+
+async function submit(
+  ctx: Ctx,
+  t: Transport,
+  job: Job,
+  text: string,
+  detail: string | null,
+  followUp: boolean,
+  onRound?: OnRound,
+) {
+  // A pane that never got its brief may still be asking whether to trust the folder.
+  if (onRound && (!followUp || job.sent_at !== null)) onRound(await snapshot(job.workdir, process.env));
   if (stopRequested(ctx, job)) throw new Error(`job ${job.id} was stopped; it takes no more input`);
   return t.submit(ctx, job, text, detail, followUp);
 }
@@ -225,7 +238,12 @@ async function waitOnce(
   if (job.status === "launching") return settleUnsentLaunch(ctx, t, job);
   if (!isActive(job.status) || !job.sent_at) return job;
   const stall = stallAfterMs !== undefined ? { stallAfterMs } : {};
-  const outcome = await t.wait(job, { timeoutMs: durationMs(timeout), ...stall, ...(signal ? { signal } : {}) });
+  const isCurrent = () => {
+    const now = ctx.store.get(job.id);
+    return now.command_id === job.command_id && now.pending_command_id === null;
+  };
+  const opts = { timeoutMs: durationMs(timeout), isCurrent, ...stall, ...(signal ? { signal } : {}) };
+  const outcome = await t.wait(job, opts);
   return t.settle(ctx, job, outcome, pinned);
 }
 
@@ -260,7 +278,7 @@ async function settleUnsentLaunch(ctx: Ctx, t: Transport, job: Job): Promise<Job
 }
 
 /** Send a follow-up prompt to a finished worker, or add it to a running structured turn. */
-export async function followUp(ctx: Ctx, id: string, text: string): Promise<SentJob> {
+export async function followUp(ctx: Ctx, id: string, text: string, onRound?: OnRound): Promise<SentJob> {
   const release = await jobLock(ctx, ctx.store.get(id).id);
   try {
     const t = transportFor(ctx.store.get(id), ctx);
@@ -282,7 +300,7 @@ export async function followUp(ctx: Ctx, id: string, text: string): Promise<Sent
     }
     if (!release.held()) throw new Error("lost the pane lock before sending");
     try {
-      return await submit(ctx, t, job, text, null, true);
+      return await submit(ctx, t, job, text, null, true, onRound);
     } catch (error) {
       throw await t.sendFailure(ctx, job, error);
     }

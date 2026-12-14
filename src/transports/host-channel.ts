@@ -353,10 +353,12 @@ export class HostChannel {
   /** Poll an epoch until its provider is ready, it fails, its pane or host is gone (throws), or time runs out. */
   protected async awaitReady(job: Job, block: string, epoch: number, deadline: number, signal?: AbortSignal) {
     const start = Date.now();
-    for (;;) {
+    for (let dead = false; ; ) {
       const events = eventsForEpoch(this.events(job), epoch);
       const failed = events.find((event) => event.type === "session.failed");
       if (failed) return { state: "failed", failure: failed.failure } as Readiness;
+      if (dead)
+        throw new Error(epoch === 1 ? "host failed to start" : `replacement host epoch ${epoch} failed to start`);
       const started = events.find((event) => event.type === "host.started");
       const ready = events.find((event) => event.type === "session.ready");
       if (ready && !events.some((event) => event.type === "session.exited")) return { state: "ready", ready } as const;
@@ -373,7 +375,8 @@ export class HostChannel {
       );
       if (probe === null) return { state: signal?.aborted ? "aborted" : asked ? "unanswered" : "deadline" } as const;
       if (probe.value === false || (started !== undefined && hostLiveness(started) === "dead")) {
-        throw new Error(epoch === 1 ? "host failed to start" : `replacement host epoch ${epoch} failed to start`);
+        dead = true; // It may have logged why since the events were read.
+        continue;
       }
       if (signal?.aborted) return { state: "aborted" } as const;
       if ((!started && now - start >= 30_000) || now >= deadline)

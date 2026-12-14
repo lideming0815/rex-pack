@@ -25,7 +25,7 @@ import { pruneHint } from "./prune.ts";
 import { MalformedReplyError, safeMessageOf } from "./rex.ts";
 import type { Job, JobStatus } from "./store.ts";
 import { transportFor } from "./transport.ts";
-import { currentHead } from "./worktrees.ts";
+import { currentHead, type Snapshot } from "./worktrees.ts";
 
 export * from "./admin.ts";
 export { type Ctx, defaultStateDir, durationMs, type LaunchOptions } from "./lifecycle.ts";
@@ -42,12 +42,22 @@ export const cancelJob = async (ctx: Ctx, id: string): Promise<Job> =>
     () => cancel(ctx, id),
     () => ["ok"],
   );
-export const sendJob = async (ctx: Ctx, id: string, text: string): Promise<Job & { steered?: true }> =>
-  recorded(
-    beginOn(ctx, "job.send", id),
-    () => followUp(ctx, id, text),
-    (sent) => ["ok", { turn: sent.turn, command_id: sent.command_id, steered: sent.steered === true }],
+const UNKNOWN: Snapshot = { head: null, tree: null };
+export async function sendJob(ctx: Ctx, id: string, text: string): Promise<Job & { steered?: true }> {
+  const log = beginOn(ctx, "job.send", id);
+  let before = UNKNOWN;
+  return recorded(
+    log,
+    () =>
+      followUp(ctx, id, text, (taken) => {
+        before = taken;
+      }),
+    (sent) => {
+      const steered = sent.steered === true;
+      return ["ok", { turn: sent.turn, command_id: sent.command_id, steered, ...(steered ? UNKNOWN : before) }];
+    },
   );
+}
 export async function recoverJobs(ctx: Ctx) {
   const entries = await recover(ctx);
   for (const { id, action, resumed } of entries) if (resumed) beginOn(ctx, "job.resume", id).end("ok", { action });
@@ -134,9 +144,11 @@ async function launchCollecting(
   if (signal?.aborted) throw launchAborted(signal);
   let created: string | null = null;
   const log = begin(ctx.store, callerOf(ctx), "job.launch", { path: resolve(opts.workdir) });
+  let before = UNKNOWN;
   const launched = (job: Job, outcome: "ok" | "failed") => {
-    const worker = job.worker_name ?? job.provider;
-    const detail = { worker, pane: job.block_id, worktree: job.worktree_root !== null, base: job.base_commit };
+    const { command_id, block_id: pane, base_commit: base } = job;
+    const worktree = job.worktree_root !== null;
+    const detail = { worker: job.worker_name ?? job.provider, pane, worktree, base, command_id, ...before };
     log.end(outcome, detail, { ...jobFields(job), owner_pane: job.worker_parent });
   };
   try {
@@ -146,6 +158,9 @@ async function launchCollecting(
         created = id;
         log.note({ job_id: id });
         opts.created?.(id);
+      },
+      onRound: (taken) => {
+        before = taken;
       },
     });
     launched(job, job.status === "error" ? "failed" : "ok");

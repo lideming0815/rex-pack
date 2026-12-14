@@ -4,19 +4,22 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { canonicalPath, expandHome, inside } from "./sys/fs.ts";
 import { cleanGitEnv, runSupervised } from "./sys/process.ts";
 import { UNSAFE_NAME_RE } from "./ui/format.ts";
 
 const PIPE_OUT: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe"];
+const SNAPSHOT_MS = 5_000;
 const firstLine = (text: string) =>
   text
     .trim()
@@ -358,6 +361,37 @@ export function deleteLocalBranch(mainRoot: string, branch: string, env: NodeJS.
 export function currentHead(wtPath: string, env: NodeJS.ProcessEnv): string | null {
   const run = gitTry(env, wtPath, "rev-parse", "--verify", "--quiet", "HEAD");
   return run.status === 0 && run.stdout.trim() ? run.stdout.trim() : null;
+}
+
+export interface Snapshot {
+  head: string | null;
+  tree: string | null;
+}
+
+// One script, because each supervised run costs about 0.4 s. It works on a copy of the index and runs no hooks.
+const SNAPSHOT_SCRIPT = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+echo "$(git rev-parse --verify --quiet HEAD)"
+index=$(git rev-parse --path-format=absolute --git-path index) || exit
+[ ! -e "$index" ] || cp "$index" "$1" || exit
+export GIT_INDEX_FILE="$1"
+git add --all && git write-tree`;
+
+// `tree` also holds what is uncommitted or new, as `git status` sees it, so `git diff` of two trees is what
+// changed in between. Null where Git can't tell in time: it never stops or fails the caller.
+export async function snapshot(dir: string, env: NodeJS.ProcessEnv): Promise<Snapshot> {
+  let scratch: string | null = null;
+  try {
+    scratch = mkdtempSync(join(tmpdir(), "rex-pack-index-"));
+    const run = await runSupervised("/bin/sh", ["-c", SNAPSHOT_SCRIPT, "sh", join(scratch, "index")], {
+      ...{ cwd: dir, env: cleanGitEnv(env), timeoutMs: SNAPSHOT_MS, output: { cap: 1024, keep: "head" } },
+    });
+    const [head, tree] = run.stdout.split("\n");
+    return { head: head || null, tree: (run.code === 0 && tree) || null };
+  } catch {
+    return { head: null, tree: null };
+  } finally {
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 function gitDirUsesBranch(gitDir: string, branch: string): boolean {

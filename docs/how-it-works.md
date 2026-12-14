@@ -49,7 +49,8 @@ and muse do it natively. rex-pack ships a small extension that adds it to Pi.
    if one is still working. It returns as soon as any job is blocked or waiting.
 5. **Report.** rex-pack saves the worker's last reply as `result.md`, and `rex-pack result` prints
    it. If background work woke the agent and it went on working, only what it says afterwards counts;
-   when it says nothing, the turn is `no_result`. Claude Code, Codex, and agy in pane mode write that file themselves, because rex-pack can't
+   when it says nothing, the turn is `no_result`. Once
+   `wait` finds a Pi round done, its report stays as it is, whatever a person goes on to ask in the pane. Claude Code, Codex, and agy in pane mode write that file themselves, because rex-pack can't
    read their replies there. For structured workers, the first line,
    `Model: …`, comes from the agent itself, so it names the model that actually ran.
 6. **Close.** `result` and `run` close the worker's pane once the report is read. Pass `--keep` to

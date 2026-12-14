@@ -1,10 +1,22 @@
 // The operation log and what reads it: `rex-pack log`, and the panel of one agent session's work.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setAsideReport } from "../../src/jobfiles.ts";
+import { wait } from "../../src/jobs.ts";
+import { cliRex } from "../../src/rex.ts";
 import { Job, type Operation, Store } from "../../src/store.ts";
 import { actorOf } from "../../src/sys/actor.ts";
 import { stripTerminalEscapes } from "../../src/ui/format.ts";
@@ -32,20 +44,21 @@ let buffer = "";
 process.stdin.on("data", (chunk) => {
   process.stdout.write(chunk);
   buffer += chunk;
-  const brief = /Read (\\S+) and do/.exec(buffer)?.[1];
-  if (!brief || !buffer.includes("\\n")) return;
+  if (!buffer.includes("\\n")) return;
+  const answer = buffer.startsWith("Read ") ? "ok" : "answer to " + buffer.trim();
   buffer = "";
   status("working");
-  writeFileSync(process.argv[process.argv.indexOf("--rex-pack-report") + 1], "ok\\n");
+  writeFileSync(process.argv[process.argv.indexOf("--rex-pack-report") + 1], answer + "\\n");
   setTimeout(() => status("idle"), 50);
 });
 `;
 
-function world(t: TestContext) {
+function world(t: TestContext, signedIn = true) {
   const root = realpathSync(mkdtempSync(join("/tmp", "rpop-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const rex = fakeRexCli(t);
-  const account = { email: "worker@example.com", subscriptionType: "max", apiProvider: "firstParty" };
+  const plan = signedIn ? { subscriptionType: "max" } : {};
+  const account = { email: "worker@example.com", apiProvider: "firstParty", ...plan };
   const claude = fakeClaudeCli(t, { account, turns: [report("one"), report("two")] });
   const parent = rex.addSession("owner");
   const [bin, home, repo, state] = ["bin", "home", "repo", "state"].map((name) => join(root, name)) as [
@@ -202,6 +215,176 @@ test("log: a job keeps who launched, instructed, stopped and pruned it, and none
   assert.equal(cleaned?.detail.head, job.base_commit);
   assert.equal((await w.log(["--all"])).length, rows.length, "an unknown job is refused before anything is logged");
   assert.ok(!JSON.stringify(rows).includes("SECRET"), "the log quotes a task or an instruction");
+});
+
+test("log: each round names its instruction and the files as they were before it", async (t) => {
+  const w = world(t);
+  const as = { CLAUDE_CODE_SESSION_ID: id(1), REX_BLOCK: w.parent.blockId };
+  const tree = (round: Operation | undefined) => String(round?.detail.tree);
+  const show = (round: Operation | undefined, file: string) => w.git(w.repo, "show", `${tree(round)}:${file}`);
+  writeFileSync(join(w.repo, ".gitignore"), "ignored\n");
+  writeFileSync(join(w.repo, "ignored"), "x\n");
+  writeFileSync(join(w.repo, "a.txt"), "edited\n");
+  const status = w.git(w.repo, "status", "--porcelain");
+  const job = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], as));
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  writeFileSync(join(w.repo, "new.txt"), "new\n");
+  const sent = JSON.parse(await w.ok(["send", job.id, "again"], as));
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  const [first, second] = await w.log(["--job", job.id]);
+  const head = w.git(w.repo, "rev-parse", "HEAD");
+  assert.deepEqual([first?.detail.command_id, first?.detail.head], [job.command_id, head]);
+  assert.deepEqual([second?.detail.command_id, second?.detail.head], [sent.command_id, head]);
+  assert.equal(show(first, "a.txt"), "edited");
+  const changed = w.git(w.repo, "diff", "--name-status", tree(first), tree(second));
+  assert.equal(changed, "A\tnew.txt");
+  assert.equal(w.git(w.repo, "ls-tree", "--name-only", tree(second)), ".gitignore\na.txt\nnew.txt");
+  assert.equal(w.git(w.repo, "status", "--porcelain"), `${status}\n?? new.txt`, "the worker's index is untouched");
+
+  // Nobody waited for the round before this one, so its row still says running.
+  const unseen = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], as));
+  const events = join(w.state, "hosts", unseen.id, "events.jsonl");
+  for (let n = 0; n < 200 && !readFileSync(events, "utf8").includes('"turn.ended"'); n++)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  await w.ok(["send", unseen.id, "again"], as);
+  const [, next] = await w.log(["--job", unseen.id]);
+  assert.deepEqual([next?.detail.steered, tree(next)], [false, tree(second)]);
+
+  // Git that runs the folder's own hooks, or a snapshot that fails, must not get in the way of a launch.
+  const hook = join(w.repo, ".git", "hooks", "post-index-change");
+  writeFileSync(hook, `#!/bin/sh\ntouch "${join(w.root, "hooked")}"\n`, { mode: 0o755 });
+  const untrusted = JSON.parse((await w.cli(["launch", "-w", "claude", "-t", "x"], as)).out);
+  const [refused] = await w.log(["--job", untrusted.id]);
+  assert.deepEqual([untrusted.status, refused?.detail.tree], ["blocked", null], "nothing is read before trust");
+  const broken = { ...as, TMPDIR: join(w.root, "missing") };
+  const unread = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], broken));
+  const [blind] = await w.log(["--job", unread.id]);
+  assert.deepEqual([blind?.outcome, blind?.detail.tree], ["ok", null]);
+  w.script("cp", "exit 1");
+  const uncopied = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], as));
+  assert.equal((await w.log(["--job", uncopied.id]))[0]?.detail.tree, null, "a tree without the index is wrong");
+  rmSync(join(w.root, "bin", "cp"));
+  const seen = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], as));
+  assert.notEqual((await w.log(["--job", seen.id]))[0]?.detail.tree, null);
+  assert.ok(!existsSync(join(w.root, "hooked")), "the folder's hooks ran");
+  rmSync(hook);
+
+  const made = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "--worktree", "-t", "x"], as));
+  const [own] = await w.log(["--job", made.id]);
+  assert.equal(tree(own), w.git(w.repo, "rev-parse", "HEAD^{tree}"), "a new worktree starts from its commit");
+  const plain = join(w.root, "plain");
+  mkdirSync(plain);
+  const outside = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-d", plain, "-t", "x"], as));
+  const [none] = await w.log(["--job", outside.id]);
+  assert.deepEqual([none?.outcome, none?.detail.head, none?.detail.tree], ["ok", null, null]);
+});
+
+test("a pane that still asks for trust gets nothing in its folder read or run", async (t) => {
+  const w = world(t);
+  const ask = "Do you trust the files in this folder?\\n%s\\n❯ 1. Yes, I trust this folder\\n  2. No, exit\\n";
+  const asks = JSON.stringify([{ app: "pi", state: "blocked", updated_at: "2099-01-01T00:00:00.000Z" }]);
+  w.script("fake-pi", `printf '${ask}' "$PWD"; echo '${asks}' | rex fake set-status -b "$REX_BLOCK"; exec cat`);
+  const workers = { asks: { use: "pi", command: join(w.root, "bin", "fake-pi") } };
+  writeFileSync(join(w.root, "config.json"), JSON.stringify({ workers }));
+  const ran = join(w.root, "filter-ran");
+  w.git(w.repo, "config", "filter.x.clean", `touch '${ran}'; cat`);
+  writeFileSync(join(w.repo, ".gitattributes"), "*.x filter=x\n");
+  writeFileSync(join(w.repo, "new.x"), "x\n");
+  const as = { REX_BLOCK: w.parent.blockId };
+  const job = JSON.parse((await w.cli(["launch", "-w", "asks", "-t", "x"], as)).out);
+  assert.equal(job.status, "blocked", job.detail);
+  assert.equal((await w.cli(["send", job.id, "x"], as)).code, 2);
+  assert.ok(!existsSync(ran));
+  await w.ok(["cancel", job.id], as);
+});
+
+test("a finished round's report stays what it was when the pane goes on", async (t) => {
+  const w = world(t);
+  writeFileSync(join(w.root, "pane.cjs"), PANE_WORKER);
+  w.script("fake-pi", `exec "${process.execPath}" "${join(w.root, "pane.cjs")}" "$@"`);
+  const workers = { pi: { command: join(w.root, "bin", "fake-pi") } };
+  writeFileSync(join(w.root, "config.json"), JSON.stringify({ workers }));
+  const as = { REX_BLOCK: w.parent.blockId };
+  const job = JSON.parse(await w.ok(["launch", "-w", "pi", "-t", "x"], as));
+  const report = join(job.job_dir, "result.md");
+  // The reply to a person arrives while `wait` saves the finished pane's screen.
+  const slow = join(w.root, "slow");
+  mkdirSync(slow);
+  const late = `case "$1 $*" in "capture "*--unwrap*) grep -q ok '${report}' && touch '${slow}/seen' && echo CHAT > '${report}';; esac`;
+  writeFileSync(join(slow, "rex"), `#!/bin/sh\n${late}\nexec '${w.rex.rexBin}' "$@"\n`, { mode: 0o755 });
+  await w.ok(["wait", job.id, "--timeout", "20s"], { ...as, PATH: `${slow}:${w.env.PATH}` });
+  assert.ok(existsSync(join(slow, "seen")), "the screen was never saved");
+  assert.equal(readFileSync(report, "utf8"), "CHAT\n");
+  assert.equal(await w.ok(["result", job.id, "--keep"], as), "ok\n");
+  assert.match(await w.ok(["view", "--from", w.parent.blockId, "--once", "--all"]), /ok/);
+  await w.ok(["send", job.id, "more"], as);
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  writeFileSync(report, "CHAT\n");
+  assert.equal(await w.ok(["result", job.id, "--keep"], as), "answer to more\n");
+  assert.equal(readFileSync(join(job.job_dir, "result-1.md"), "utf8"), "ok\n");
+
+  // A wait for an earlier round that only now sees the pane idle must not file this round's report under that one.
+  const store = w.database();
+  const now = store.get(job.id);
+  const earlier = { ...now, command_id: "earlier", status: "running" as const };
+  const ctx = { store, rex: cliRex(w.parent.blockId, { rexBin: w.rex.rexBin, env: w.env }), stateDir: w.state };
+  await wait({ ...ctx, parentBlock: w.parent.blockId, config: {} }, earlier, "10s");
+  assert.ok(!existsSync(join(job.job_dir, "round-earlier.md")));
+  // Nor may one that ends while a follow-up is being sent, whose reply may be there already.
+  const kept = join(job.job_dir, `round-${now.command_id}.md`);
+  rmSync(kept);
+  const seq = { turn: now.turn, maxSeq: Number.MAX_SAFE_INTEGER };
+  store.updateIf(job.id, seq, { pending_command_id: "next" });
+  await wait({ ...ctx, parentBlock: w.parent.blockId, config: {} }, { ...now, status: "running" }, "10s");
+  assert.ok(!existsSync(kept));
+  store.updateIf(job.id, seq, { pending_command_id: null, status: "running" });
+  writeFileSync(report, "answer to more\n");
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  assert.ok(existsSync(kept));
+
+  // A refused follow-up leaves the report readable and the files it names alone, and the next round archives it.
+  const outside = join(w.root, "outside");
+  writeFileSync(outside, "KEEP\n");
+  rmSync(report);
+  symlinkSync(outside, report);
+  assert.equal((await w.cli(["send", job.id, "!not-a-prompt"], as)).code, 2);
+  assert.equal(readFileSync(outside, "utf8"), "KEEP\n");
+  assert.equal(await w.ok(["result", job.id, "--keep"], as), "answer to more\n");
+  assert.ok(!existsSync(report), "a person's stopped turn leaves no result.md either");
+  await w.ok(["send", job.id, "third"], as);
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  assert.equal(readFileSync(join(job.job_dir, "result-2.md"), "utf8"), "answer to more\n");
+
+  const row = { job_dir: job.job_dir, command_id: "unfinished" };
+  const restore = setAsideReport(row);
+  writeFileSync(report, "FRESH\n");
+  restore();
+  assert.equal(readFileSync(report, "utf8"), "FRESH\n", "a refused send puts an old report over a newer one");
+  await w.ok(["cancel", job.id], as);
+});
+
+test("a launch refused for its sign-in says so, and how to sign in", async (t) => {
+  const w = world(t, false);
+  const job = JSON.parse(
+    (await w.cli(["launch", "-w", "claude", "--trust", "-t", "x"], { REX_BLOCK: w.parent.blockId })).out,
+  );
+  assert.deepEqual([job.status, job.failure?.class], ["error", "sign_in"], job.detail);
+  assert.match(job.detail, /claude auth login/);
+});
+
+test("status has the job's ID and status on top, help works after a command, and a closed pipe is no error", async (t) => {
+  const w = world(t);
+  const as = { REX_BLOCK: w.parent.blockId };
+  const job = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "x"], as));
+  await w.ok(["wait", job.id, "--timeout", "20s"], as);
+  const status = JSON.parse(await w.ok(["status", job.id], as));
+  assert.deepEqual([status.id, status.status, status.job.status], [job.id, "done", "done"]);
+  assert.match(await w.ok(["log", "--help"]), /--worktree PATH/);
+  const store = w.database();
+  for (const path of ["a", "b"]) store.startOperation({ op: "wt.create", via: "cli", path: path.repeat(1 << 20) });
+  const piped = `"${process.execPath}" "${DIST_CLI}" log --all --json | head -1`;
+  const run = spawnSync("bash", ["-o", "pipefail", "-c", piped], { env: w.env, encoding: "utf8" });
+  assert.deepEqual([run.stdout, run.stderr, run.status], ["[\n", "", 0]);
 });
 
 test("pi workers start on a session ID the job records, unless the saved args choose one", async (t) => {

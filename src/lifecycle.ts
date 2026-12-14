@@ -12,7 +12,7 @@ import { paneState, type Rex, raceRead } from "./rex.ts";
 import type { Job, JobStatus, Store } from "./store.ts";
 import { takeLock } from "./sys/locks.ts";
 import { CLI_DEFAULT, type Worker } from "./workers.ts";
-import type { Worktree } from "./worktrees.ts";
+import type { Snapshot, Worktree } from "./worktrees.ts";
 
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };
 
@@ -68,6 +68,14 @@ export type LaunchOutcome =
       /** The original error text when `detail` is its safe form, for CLI display only. Never saved. */
       diagnostic?: string;
     };
+
+/** `isCurrent`: whether the job is still in the round being waited for, with no follow-up on its way. */
+export interface WaitOptions {
+  timeoutMs: number;
+  stallAfterMs?: number;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}
 
 export interface TurnOutcome {
   status: JobStatus;
@@ -154,6 +162,8 @@ export interface LaunchOptions {
   commandCwd?: string;
   /** Called with the job ID as soon as its row is recorded, before any pane opens. */
   created?: (id: string) => void;
+  /** Called with the checkout as it is right before the brief is sent; not called when none is sent. */
+  onRound?: (before: Snapshot) => void;
   /** Return a failed launch's original error text in detail (CLI display); the saved row keeps the safe form. */
   originalDiagnostics?: boolean;
 }
