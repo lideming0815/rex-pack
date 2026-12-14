@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 
 export interface FakeClaudeTool {
   name: string;
-  /** String values may hold `{report}`: the first `/.../result.md` path any prompt so far named. */
   input: Record<string, unknown>;
 }
 
@@ -145,7 +144,6 @@ function cli(dir: string): void {
   let cutDelay: (() => void) | null = null;
   let turnIndex = 0;
   let requestSeq = 0;
-  let reportPath = "";
 
   const reply = (requestId: unknown, response: Frame = {}) =>
     send({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
@@ -194,10 +192,7 @@ function cli(dir: string): void {
       : "";
   };
 
-  const runTool = async (scripted: FakeClaudeTool): Promise<boolean> => {
-    const fill = (value: unknown) => (typeof value === "string" ? value.replaceAll("{report}", reportPath) : value);
-    const input = Object.fromEntries(Object.entries(scripted.input).map(([key, value]) => [key, fill(value)]));
-    const tool = { ...scripted, input };
+  const runTool = async (tool: FakeClaudeTool): Promise<boolean> => {
     const toolUseId = `toolu_fake_${turnIndex}`;
     const decision = await ask({
       subtype: "can_use_tool",
@@ -219,7 +214,6 @@ function cli(dir: string): void {
   const turn = async (frame: Frame) => {
     const scripted = script.turns?.[turnIndex] ?? {};
     turnIndex++;
-    reportPath ||= /\/\S*\/result\.md/.exec(promptText(frame))?.[0] ?? "";
     interrupted = false;
     const started = Date.now();
     send({

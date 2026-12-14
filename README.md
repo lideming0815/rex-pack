@@ -187,7 +187,7 @@ heavy lifting, and rex-pack uses its tools to run the pack:
 - **`rex send`** types into a pane, and **`rex capture`** saves a worker's screen when something
   goes wrong.
 
-Each job gets a folder with a `brief.md` the worker reads and a `result.md` it writes back.
+Each job gets a folder with the `brief.md` the worker reads and its last reply, saved as `result.md`.
 
 **rex-pack speaks each agent's own language.** When an agent has a programmable mode, rex-pack
 runs it through a small host in the worker's pane and talks to it directly. Approvals, models,

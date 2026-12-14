@@ -27,19 +27,16 @@ import { DIST_CLI } from "../helpers/mcp-harness.ts";
 type Json = any;
 type Run = { code: number | null; stdout: string; stderr: string; json: Json };
 
-const report = (text: string): FakeClaudeTurn => ({
-  text,
-  tool: { name: "Write", input: { file_path: "{report}", content: `${text}\n` } },
-});
+const report = (text: string): FakeClaudeTurn => ({ text });
 const bash = (command: string): FakeClaudeTurn => ({ tool: { name: "Bash", input: { command } } });
 const ACCOUNT = { email: "worker@example.com", subscriptionType: "max", apiProvider: "firstParty" };
 const GIT_ID = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
 
 // A pane worker that reports Rex status itself: idle at start, then for each prompt it reads the
-// brief, writes the report the brief names, and goes idle again.
+// brief, saves its report where Pi's extension would, and goes idle again.
 const PANE_WORKER = `
 const { spawnSync } = require("node:child_process");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { writeFileSync } = require("node:fs");
 const status = (state) => spawnSync("rex", ["fake", "set-status", "-b", process.env.REX_BLOCK], {
   input: JSON.stringify([{ app: "pane-worker", state, updated_at: new Date().toISOString() }]),
 });
@@ -52,7 +49,7 @@ process.stdin.on("data", (chunk) => {
   if (!brief || !buffer.includes("\\n")) return;
   buffer = "";
   status("working");
-  const target = /\\/\\S*\\/result\\.md/.exec(readFileSync(brief, "utf8"))[0];
+  const target = process.argv[process.argv.indexOf("--rex-pack-report") + 1];
   writeFileSync(target, "PANE REPORT\\n");
   setTimeout(() => status("idle"), 50);
 });
@@ -550,7 +547,7 @@ test("approve and deny refuse with the pane fallback, which resolves them; answe
   assert.equal(wrongPersist.code, 2, wrongPersist.stdout);
   assert.match(wrongPersist.stderr, /invalid options for deny/);
   inPane("y");
-  assert.equal((await w.wait(job.id)).json[0].status, "no_result");
+  assert.equal((await w.wait(job.id)).json[0].status, "done");
 
   await w.cli(["send", job.id, "clean up"]);
   const second = await pending("command");
@@ -814,13 +811,9 @@ async function killForResume(
   const message = { role: "user", content: "Summarize the repo." };
   const line = { type: "user", uuid: commandId, parentUuid: null, sessionId: session, cwd: w.repo, message };
   writeFileSync(join(dir, `${session}.jsonl`), `${JSON.stringify({ ...line, timestamp: new Date().toISOString() })}\n`);
-  // The replacement provider writes its report straight to the job's result.md.
-  const text = `${name} resumed`;
   fake.setScript({
     account: ACCOUNT,
-    turns: [
-      { text, tool: { name: "Write", input: { file_path: join(job.job_dir, "result.md"), content: `${text}\n` } } },
-    ],
+    turns: [{ text: `${name} resumed` }],
   });
   const host = w.panePid(job.block_id);
   process.kill(host, "SIGKILL");

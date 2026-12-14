@@ -17,16 +17,13 @@ import { DIST_CLI } from "../helpers/mcp-harness.ts";
 
 const GIT_ID = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
 const AGENT_VARS = /^(ANTHROPIC_|CLAUDE|CODEX|PI_|ANTIGRAVITY|GROK|OPENCODE|MUSE|REX_|WT_)/;
-const report = (text: string): FakeClaudeTurn => ({
-  text,
-  tool: { name: "Write", input: { file_path: "{report}", content: `${text}\n` } },
-});
+const report = (text: string): FakeClaudeTurn => ({ text });
 const id = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
 
-// A pane worker that reports its status to Rex, and writes the report its brief names.
+// A pane worker that reports its status to Rex, and saves its report where Pi's extension would.
 const PANE_WORKER = `
 const { spawnSync } = require("node:child_process");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { writeFileSync } = require("node:fs");
 const status = (state) => spawnSync("rex", ["fake", "set-status", "-b", process.env.REX_BLOCK], {
   input: JSON.stringify([{ app: "pi", state, updated_at: new Date().toISOString() }]),
 });
@@ -39,7 +36,7 @@ process.stdin.on("data", (chunk) => {
   if (!brief || !buffer.includes("\\n")) return;
   buffer = "";
   status("working");
-  writeFileSync(/\\/\\S*\\/result\\.md/.exec(readFileSync(brief, "utf8"))[0], "ok\\n");
+  writeFileSync(process.argv[process.argv.indexOf("--rex-pack-report") + 1], "ok\\n");
   setTimeout(() => status("idle"), 50);
 });
 `;

@@ -53,6 +53,7 @@ export class Requests {
   private readonly pending = new Set<Entry>();
   private readonly shown = new Map<string, Entry>();
   private readonly resolved = new Map<string, Source>();
+  private readonly secrets = new Set<string>();
   private next: number;
 
   constructor(host: RequestHost) {
@@ -77,6 +78,12 @@ export class Requests {
     const request = this.shown.get(id)?.visible;
     const open = !request || (request.kind === "question" && !request.questions?.some(({ secret }) => secret));
     return decision.kind === "answer" && open;
+  }
+
+  /** Hide the secret answers given so far, for text that is shown or logged: a worker may repeat one. */
+  mask(text: string): string {
+    const longestFirst = [...this.secrets].sort((a, b) => b.length - a.length);
+    return longestFirst.reduce((masked, secret) => masked.replaceAll(secret, "[secret]"), text);
   }
 
   /** Settle every pending request matching `which` (all when omitted). */
@@ -123,6 +130,8 @@ export class Requests {
     if (!answerMatches(request, decision)) throw new Error(`invalid decision for ${id}`);
     this.host.fence();
     if (decision.kind !== "deny" && this.host.stopRequested()) throw new Error(STOPPED);
+    const given: Record<string, string> = decision.kind === "answer" ? decision.answers : {};
+    for (const { id, secret } of request.questions ?? []) if (secret && given[id]) this.secrets.add(given[id]);
     this.settle(entry, decision, by);
     return request;
   }

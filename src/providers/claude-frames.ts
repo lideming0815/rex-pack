@@ -3,6 +3,7 @@ import type { HostSpec } from "../protocol/host.ts";
 import type * as P from "../protocol/session.ts";
 import { type Failure, sanitizeToolOptionalFields } from "../protocol/session.ts";
 import { stripUnsafeControls } from "../ui/format.ts";
+import type { BackgroundTask } from "./background.ts";
 import { classifyClaudeFailure } from "./errors.ts";
 import { parseResetTime } from "./reset-time.ts";
 import { asRecord, safeInt } from "./shared.ts";
@@ -24,6 +25,33 @@ function transcriptContent(message: Sdk.SessionMessage): { blocks: Block[]; text
   const texts = blocks.map((block) => (block.type === "text" ? block.text : undefined));
   const text = texts.filter((part) => typeof part === "string").join("\n");
   return { blocks, text: texts.some((part) => typeof part === "string") ? text : null };
+}
+
+export type ReadTranscript = (id: string, options?: Sdk.GetSessionMessagesOptions) => Promise<Sdk.SessionMessage[]>;
+
+/** The session's transcript, or why it can't be read. */
+export async function readClaudeTranscript(
+  read: ReadTranscript | null | undefined,
+  id: string | undefined,
+  dir: string,
+): Promise<Sdk.SessionMessage[] | string> {
+  if (!id) return "Claude session ID is not known";
+  if (read === undefined) return "this Claude SDK cannot read session transcripts";
+  const messages = read && (await Promise.resolve(read(id, { dir })).catch(() => null));
+  return messages || "could not read the Claude session transcript";
+}
+
+// PROTOCOL: background_tasks_changed carries the whole live list. After a task ends Claude takes a turn of
+// its own, which opens with system/init and ends with a result that echoes no user message.
+export function claudeBackground(frame: Sdk.SDKMessage): BackgroundTask[] | "woke" | undefined {
+  if (frame.type === "system" && frame.subtype === "background_tasks_changed") {
+    const kind = (type: string) => (/agent|workflow/.test(type) ? "agent" : "command");
+    const live = frame.tasks.filter((task) => !task.ambient);
+    return live.map((task) => ({ id: task.task_id, kind: kind(task.task_type), label: task.description }));
+  }
+  const main = "parent_tool_use_id" in frame && frame.parent_tool_use_id === null;
+  if (frame.type === "system" && frame.subtype === "init") return "woke";
+  return main && frame.type !== "user" ? "woke" : undefined;
 }
 
 // INVARIANT: what a transcript says became of the turn `commandId` started. "completed" needs a final
@@ -63,7 +91,8 @@ export function inspectClaudeTranscript(
   if (has("tool_use") || stop === "tool_use") return said("interrupted", "stopped mid-tool");
   const cut = stop === "max_tokens" || stop === "pause_turn" || stop === "refusal";
   if (cut) return said("interrupted", `Claude's last reply stopped with ${stop}`);
-  if (stop === "end_turn" || stop === "stop_sequence") return said("completed");
+  const { text: reply } = transcriptContent(last);
+  if (stop === "end_turn" || stop === "stop_sequence") return { ...said("completed"), ...(reply ? { reply } : {}) };
   const noStop = "Claude's last reply has no stop reason, so it may have been cut off";
   if (stop == null && has("text")) return said("interrupted", noStop);
   return said("unknown", "Claude's last reply does not show whether the turn finished");
@@ -80,6 +109,14 @@ export function claudeQuestions(input: Record<string, unknown>): Questions | nul
     const labels = options.filter((label) => typeof label === "string");
     return { id: `q${at + 1}`, text: texts[at] as string, options: labels, secret: false };
   });
+}
+
+/** Answers by question text, as Claude wants them; null when one does not match a question. */
+export function claudeAnswers(questions: Questions | null, given: Record<string, unknown>) {
+  const texts = new Map(questions?.map(({ id, text }) => [id, text]));
+  const answers = Object.entries(given);
+  const valid = answers.length > 0 && answers.every(([id, text]) => texts.has(id) && typeof text === "string");
+  return valid ? Object.fromEntries(answers.map(([id, text]) => [texts.get(id), text])) : null;
 }
 
 function redactedUrl(value: string): string {
@@ -259,7 +296,7 @@ export function resumeMismatch(resume: HostSpec["resume"], sessionId: string, mo
   return message ? { class: "provider", code: "resume_identity_mismatch", message, retryable: false } : undefined;
 }
 
-type Result = Extract<Sdk.SDKMessage, { type: "result" }>;
+export type Result = Extract<Sdk.SDKMessage, { type: "result" }>;
 type TurnError = { errorText?: string | undefined; rejectedResetAt?: number | undefined };
 
 /** Classifies a failed result. Without a structured reset, uses one Claude's message names; never guesses. */
@@ -282,4 +319,34 @@ export function resultFailure(
   const needsReset = classified.class === "usage_limit" && classified.resetAt === undefined && text;
   const resetAt = needsReset ? parseResetTime(text) : null;
   return resetAt === null ? classified : { ...classified, resetAt };
+}
+
+/** One rex-pack turn: its input IDs, and what its end still waits for. */
+export class Turn {
+  readonly id: string;
+  readonly ids: Set<string>; // the command ID plus every steer ID
+  readonly covered = new Set<string>(); // IDs a result listed in user_message_uuids
+  readonly cancelled = new Set<string>(); // steers dropped before the SDK took them, or cancelled by it
+  readonly tried = new Set<string>(); // steers cancelAsyncMessage was already tried on
+  readonly usageSpeeds = new Set<string>();
+  held?: { status: "failed" | "interrupted"; failure?: Failure | undefined };
+  drain?: NodeJS.Timeout; // bounds how long a terminal status waits for steers; expiry closes the session
+  deferred?: Result; // a success result that waited on outstanding steers or background work
+  downgrade?: { state: string | undefined; reason: string | undefined };
+  // INVARIANT: once any SDK interrupt for the turn succeeds, `interrupted` stays set until the turn
+  // ends. A rejected attempt clears it only when none succeeded and none is still pending.
+  interrupted = false;
+  interruptSucceeded = false;
+  interruptsPending = 0;
+  interrupting?: Promise<void>;
+  settling = false;
+  error?: string;
+  errorText?: string;
+  rejectedResetAt?: number;
+  model?: string;
+  confirmed = false;
+  replied = false; // a success result came and Claude has used no tool since
+  constructor(id: string) {
+    [this.id, this.ids] = [id, new Set([id])];
+  }
 }

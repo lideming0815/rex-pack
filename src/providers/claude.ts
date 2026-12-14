@@ -8,6 +8,7 @@ import type { HostSpec } from "../protocol/host.ts";
 import type * as P from "../protocol/session.ts";
 import { type Failure, SteerRefused, sanitizeToolOptionalFields } from "../protocol/session.ts";
 import { type GroupIdentity, processInfo, reapGroup } from "../sys/process.ts";
+import { Background, type BackgroundTask, leftoverNote } from "./background.ts";
 import { checkClaudeAccount, claudeAccountFingerprint, claudeEnvironment } from "./claude-auth.ts";
 import * as frames from "./claude-frames.ts";
 import { checkLoadedClaudeSettings, needsClaudeWriteGuard } from "./claude-settings.ts";
@@ -19,26 +20,29 @@ type QueryCore = AsyncIterable<Sdk.SDKMessage> & Pick<Sdk.Query, "accountInfo" |
 // PROTOCOL: the pinned SDK implements getSettings and cancelAsyncMessage but omits them from Query's type.
 // cancelAsyncMessage resolves true when the queued message was dropped, false when already dequeued.
 type ClaudeQuery = (params: QueryParams) => QueryCore &
-  Pick<Sdk.Query, "interrupt" | "close"> & {
+  Pick<Sdk.Query, "interrupt" | "close"> &
+  Partial<Pick<Sdk.Query, "stopTask">> & {
     initializationResult?(): Promise<frames.Init>;
     getSettings?(): Promise<unknown>;
     cancelAsyncMessage?(uuid: string): Promise<boolean>;
   };
-type ReadTranscript = (sessionId: string, options?: Sdk.GetSessionMessagesOptions) => Promise<Sdk.SessionMessage[]>;
 type Injected = {
   query?: ClaudeQuery;
   loadQuery?: () => Promise<ClaudeQuery>;
-  getSessionMessages?: ReadTranscript;
+  getSessionMessages?: frames.ReadTranscript;
   archiveSession?: typeof Sdk.archiveSession;
 };
 // `drainMs` bounds how long a turn waits for a result to cover input that could not be cancelled.
-type ClaudeSessionOptions = Injected & { drainMs?: number };
-type Result = Extract<Sdk.SDKMessage, { type: "result" }>;
+// `wakeMs` and `commandWaitMs` are the Background waits.
+type ClaudeSessionOptions = Injected & { drainMs?: number; wakeMs?: number; commandWaitMs?: number };
 type Running = ReturnType<ClaudeQuery>;
+type TurnFacts = Partial<frames.SpeedReport> & { appendix?: string };
 type Ending = "completed" | "failed" | "interrupted";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+type Turn = frames.Turn;
+type Result = frames.Result;
 const commandUuid = z.guid();
 const cancelled: Sdk.PermissionResult = { behavior: "deny", message: "cancelled", interrupt: true };
 const transport = () => classifyClaudeFailure({ transport: true });
@@ -50,34 +54,6 @@ const userMessage = (id: string, content: string): Sdk.SDKUserMessage => {
   return { type: "user", uuid: id as UUID, parent_tool_use_id: null, message: { role: "user", content } };
 };
 
-class Turn {
-  readonly id: string;
-  readonly ids: Set<string>; // the command ID plus every steer ID
-  readonly covered = new Set<string>(); // IDs a result listed in user_message_uuids
-  readonly cancelled = new Set<string>(); // steers dropped before the SDK took them, or cancelled by it
-  readonly tried = new Set<string>(); // steers cancelAsyncMessage was already tried on
-  readonly usageSpeeds = new Set<string>();
-  held?: { status: "failed" | "interrupted"; failure?: Failure | undefined };
-  drain?: NodeJS.Timeout; // bounds how long a terminal status waits for steers; expiry closes the session
-  deferred?: Result; // a success result that waited on outstanding steers
-  downgrade?: { state: string | undefined; reason: string | undefined };
-  // INVARIANT: once any SDK interrupt for the turn succeeds, `interrupted` stays set until the turn
-  // ends. A rejected attempt clears it only when none succeeded and none is still pending.
-  interrupted = false;
-  interruptSucceeded = false;
-  interruptsPending = 0;
-  interrupting?: Promise<void>;
-  settling = false;
-  error?: string;
-  errorText?: string;
-  rejectedResetAt?: number;
-  model?: string;
-  confirmed = false;
-  constructor(id: string) {
-    [this.id, this.ids] = [id, new Set([id])];
-  }
-}
-
 export class ClaudeSession implements P.ProviderSession {
   readonly capabilities: P.Capabilities = { approvals: true, questions: true, interrupt: true, modelList: "advisory" };
   private readonly spec: HostSpec;
@@ -88,6 +64,7 @@ export class ClaudeSession implements P.ProviderSession {
   private readonly tools = new Map<string, frames.ToolMeta>();
   private readonly prompts: Sdk.SDKUserMessage[] = [];
   private readonly yielded = new Set<string>();
+  private readonly background: Background;
   private readonly abort = new AbortController();
   private readonly streamFailure = Promise.withResolvers<Failure>();
   private wakePrompt?: () => void;
@@ -113,6 +90,7 @@ export class ClaudeSession implements P.ProviderSession {
     this.hooks = hooks;
     this.deps = deps;
     this.archiveSession = deps.archiveSession;
+    this.background = new Background(deps.wakeMs ?? 2_000, deps.commandWaitMs);
   }
 
   async open() {
@@ -218,7 +196,7 @@ export class ClaudeSession implements P.ProviderSession {
     if (!valid) throw refuse("invalid_command_id", "Claude requires a UUID command ID.");
     if (this.active) throw new Error("Claude turn is already active.");
     if (this.fast && this.speedRefused) throw new ProviderFailure(this.speedRefused);
-    this.active = new Turn(commandId);
+    this.active = new frames.Turn(commandId);
     this.prompts.push(userMessage(commandId, text));
     this.wakePrompt?.();
     // Receipt is confirmed later, by a frame that echoes commandId.
@@ -233,6 +211,7 @@ export class ClaudeSession implements P.ProviderSession {
     if (turn.interrupted || turn.held) throw new SteerRefused("Claude turn is being interrupted.");
     const fresh = commandUuid.safeParse(commandId).success && !turn.ids.has(commandId);
     if (!fresh) throw new SteerRefused("Claude requires a new UUID command ID.");
+    this.background.resumed(); // turn.deferred stays, in case the steer is cancelled
     turn.ids.add(commandId);
     this.prompts.push({ ...userMessage(commandId, text), priority: "next" });
     this.wakePrompt?.();
@@ -333,6 +312,10 @@ export class ClaudeSession implements P.ProviderSession {
       if (this.active !== turn || this.query !== query) return;
       await query?.interrupt();
       turn.interruptSucceeded = true;
+      // The main agent is idle, so no result will end the turn.
+      if (this.active !== turn || !this.background.holding) return;
+      for (const id of this.background.ids) void query?.stopTask?.(id).catch(() => undefined);
+      this.endTurn(turn, "interrupted");
     } finally {
       turn.settling = false;
       turn.interruptsPending--;
@@ -363,6 +346,7 @@ export class ClaudeSession implements P.ProviderSession {
     const other = this.active?.id !== nativeTurnId;
     if (other) return { state: "unknown", detail: "Claude has no running turn with this ID" };
     if (this.pendingRequests > 0) return { state: "blocked", detail: "Claude is waiting for an approval or an answer" };
+    if (this.background.holding) return { state: "active", detail: this.background.detail };
     if (count > 0) return { state: "active", detail: `Claude is running ${count === 1 ? "a tool" : `${count} tools`}` };
     return { state: "unknown", detail: "Claude process is running, but no tool is in progress" };
   }
@@ -384,16 +368,11 @@ export class ClaudeSession implements P.ProviderSession {
 
   // Reads the transcript to learn what became of the turn. Never sends input; empty is "unknown".
   async inspectTurn(_nativeTurnId: string | null, commandId: string, steerIds?: readonly string[]) {
-    const unknown = (detail: string): P.TurnInspection => ({ state: "unknown", detail });
     const sessionId = this.spec.resume?.nativeSessionId ?? this.identified ?? this.sessionId;
-    if (!sessionId) return unknown("Claude session ID is not known");
     const sdk = () => import("@anthropic-ai/claude-agent-sdk").then((module) => module.getSessionMessages);
-    const own = this.deps.getSessionMessages;
-    const read = own ?? (await sdk().catch(() => null));
-    if (read === undefined) return unknown("this Claude SDK cannot read session transcripts");
-    const reading = read && Promise.resolve().then(() => read(sessionId, { dir: this.spec.workdir }));
-    const messages = await reading?.catch(() => null);
-    if (!messages) return unknown("could not read the Claude session transcript");
+    const read = this.deps.getSessionMessages ?? (await sdk().catch(() => null));
+    const messages = await frames.readClaudeTranscript(read, sessionId, this.spec.workdir);
+    if (typeof messages === "string") return { state: "unknown" as const, detail: messages };
     return frames.inspectClaudeTranscript(messages, commandId, new Set(steerIds ?? []));
   }
 
@@ -481,12 +460,9 @@ export class ClaudeSession implements P.ProviderSession {
     if (!decision || options.signal.aborted || decision.kind === "cancel") return cancelled;
     if (decision.kind === "deny") return { behavior: "deny", message: decision.message ?? "Denied." };
     if (decision.kind === "approve" && !question) return { behavior: "allow", updatedInput: input };
-    const texts = new Map(questions?.map(({ id, text }) => [id, text]));
-    const answers = decision.kind === "answer" ? Object.entries(decision.answers) : [];
-    if (answers.length && answers.every(([id, text]) => texts.has(id) && typeof text === "string")) {
-      const nativeAnswers = Object.fromEntries(answers.map(([id, text]) => [texts.get(id), text]));
+    const nativeAnswers = decision.kind === "answer" ? frames.claudeAnswers(questions, decision.answers) : null;
+    if (nativeAnswers)
       return { behavior: "allow", updatedInput: { questions: input.questions, answers: nativeAnswers } };
-    }
     return { behavior: "deny", message: "Decision does not match the Claude request." };
   };
   private async ask(draft: P.RequestDraft, signal: AbortSignal): Promise<P.Decision | undefined> {
@@ -541,6 +517,11 @@ export class ClaudeSession implements P.ProviderSession {
   private receive(frame: Sdk.SDKMessage): void {
     const init = frame.type === "system" && frame.subtype === "init" && frame.session_id;
     if (init && !this.receiveInit(frame.session_id, frame.model)) return;
+    const background = frames.claudeBackground(frame);
+    if (background === "woke" && this.background.holding) {
+      this.background.resumed();
+      delete this.active?.deferred;
+    } else if (Array.isArray(background)) this.background.set(background);
     if (frame.type === "result") {
       this.receiveResult(frame);
       return;
@@ -581,8 +562,14 @@ export class ClaudeSession implements P.ProviderSession {
       if (this.fast && typeof speed === "string" && speed) turn.usageSpeeds.add(speed);
     }
     for (const block of content) {
-      if (block.type === "text") this.hooks.emit({ type: "message", nativeTurnId, text: block.text });
+      const from = frame.parent_tool_use_id === null ? {} : ({ fromSubagent: true } as const);
+      if (block.type === "text") this.hooks.emit({ type: "message", nativeTurnId, text: block.text, ...from });
       if (block.type !== "tool_use") continue;
+      // A wake that does nothing, such as a second notice of one subagent's end, leaves the reply standing.
+      if (turn.replied && frame.parent_tool_use_id === null) {
+        turn.replied = false;
+        this.hooks.emit({ type: "turn.continued", nativeTurnId });
+      }
       const meta = frames.claudeToolMeta(block.name, block.input);
       this.tools.set(block.id, meta);
       const started = { nativeTurnId, id: block.id, title: meta.title, status: "started" } as const;
@@ -617,6 +604,11 @@ export class ClaudeSession implements P.ProviderSession {
     const echoed = frames.sentIds(frame);
     // An echoed result for another turn is unrelated or a replay.
     if (!turn || (hasEcho && !echoed.some((id) => turn.ids.has(id)))) return;
+    // Claude took a turn of its own: a task notification or a subagent's hand-back ("peer") woke it. It
+    // speaks for this turn only once ours has run.
+    const woken = !hasEcho && /^(task-notification|peer)$/.test(String(asRecord(frame.origin)?.kind));
+    if (woken && this.outstanding(turn).length > 0) return;
+    const ours = hasEcho || woken;
     // Only a result can cover an ID. A replay of the original ID covers that ID alone.
     for (const id of echoed) if (turn.ids.has(id)) turn.covered.add(id);
     // A delivery failure can echo the queued ID too; only a clean success confirms receipt.
@@ -634,32 +626,37 @@ export class ClaudeSession implements P.ProviderSession {
       this.speedRefused = frames.fastDowngrade(state, reason);
     }
     if (turn.held) this.releaseHeld(turn);
-    else if (hasEcho && interrupted) this.endTurn(turn, "interrupted");
-    else if (!hasEcho || !success) this.endTurn(turn, "failed", frames.resultFailure(frame, turn, { code, status }));
-    else if (this.fast || this.outstanding(turn).length > 0) this.finishSuccess(turn, frame);
-    else this.finishTurn("completed");
+    else if (ours && interrupted) this.endTurn(turn, "interrupted");
+    else if (!ours || !success) this.endTurn(turn, "failed", frames.resultFailure(frame, turn, { code, status }));
+    else this.finishSuccess(turn, frame);
   }
 
-  // A success result waits while steers are outstanding. In fast mode an earlier result's downgrade in
-  // this host turn still counts when the last result looks clean.
+  // A success result waits while steers are outstanding or background work runs. In fast mode an earlier
+  // result's downgrade in this host turn still counts when the last result looks clean.
   private finishSuccess(turn: Turn, frame: Result): void {
     const resultSpeed = asRecord(frame.usage)?.speed;
     if (this.fast && typeof resultSpeed === "string" && resultSpeed) turn.usageSpeeds.add(resultSpeed);
-    if (this.outstanding(turn).length > 0) {
-      turn.deferred = frame;
-      return;
-    }
+    turn.deferred = frame;
+    turn.replied = true;
+    if (this.outstanding(turn).length > 0) return;
+    const done = (left: BackgroundTask[] = []) => this.complete(turn, frame, left);
+    if (!this.background.hold(this.hooks, turn.id, done)) done();
+  }
+  private complete(turn: Turn, frame: Result, left: BackgroundTask[]): void {
+    if (this.active !== turn) return;
     const { fast_mode_state: state, fast_mode_disabled_reason: reason } = frame;
     const own = (state !== undefined && state !== "on") || reason;
     const seen = own || !turn.downgrade ? { state, reason } : turn.downgrade;
     const verdict = this.fast ? frames.fastTurnVerdict([...turn.usageSpeeds], seen.state, seen.reason) : null;
     if (verdict) this.speedRefused = verdict.failure;
-    if (verdict) this.finishTurn("failed", verdict.failure, verdict.report);
-    else this.finishTurn("completed", undefined, this.fast ? { speed: "fast" } : undefined);
+    const note = leftoverNote(left);
+    const extra = note === undefined ? {} : { appendix: note };
+    if (verdict) this.finishTurn("failed", verdict.failure, { ...verdict.report, ...extra });
+    else this.finishTurn("completed", undefined, this.fast ? { speed: "fast", ...extra } : extra);
   }
 
   // `report: false` clears the turn without a turn.ended: the provider's exit reports it instead.
-  private finishTurn(status: Ending, reason?: Failure, speed?: frames.SpeedReport, report = true) {
+  private finishTurn(status: Ending, reason?: Failure, extra?: TurnFacts, report = true) {
     const turn = this.active;
     if (!turn) return;
     delete this.active;
@@ -667,7 +664,8 @@ export class ClaudeSession implements P.ProviderSession {
     if (turn.drain) clearTimeout(turn.drain);
     for (const id of turn.ids) this.yielded.delete(id);
     this.tools.clear();
-    const ended = { nativeTurnId: turn.id, status, ...(reason ? { failure: reason } : {}), ...speed };
+    this.background.close();
+    const ended = { nativeTurnId: turn.id, status, ...(reason ? { failure: reason } : {}), ...extra };
     if (report) this.hooks.emit({ type: "turn.ended", ...ended });
   }
 }

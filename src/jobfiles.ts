@@ -17,6 +17,27 @@ export const questionRule = (job: Pick<Job, "transport">): string =>
   you work. If you have none, put the question in the report.`
     : "- If you need a decision only the requesting agent can make, put the question in the report.";
 
+const REPLY_REPORT = `Your last reply goes back to the requesting agent word for word, and nothing else you write does. Make it
+your complete final report, also if you cannot finish: the answer or summary of what you did, what you
+checked and how it came out, and anything left unresolved. rex-pack saves it; you need no report file. If
+background work wakes you after that reply, your next reply replaces it, so make it complete again.`;
+
+const fileReport = (
+  job: JobDir,
+) => `When you are finished, or if you cannot finish, write your complete final report as Markdown to
+this exact absolute path:
+
+    ${resultPath(job)}
+
+Put everything the requesting agent needs in that file: the answer or summary of what you did,
+files you changed, commands you ran and their outcomes, and anything left unresolved. The file
+is the only thing returned to the requester; your terminal screen is not. Start the report with
+a line \`Model: <your exact model ID>\` (the model you are actually running on).`;
+
+/** "reply": rex-pack saves the last reply. "file": this pane's replies can't be read, so the worker writes one. */
+export const reportRule = (job: JobDir, report: "reply" | "file"): string =>
+  report === "reply" ? REPLY_REPORT : fileReport(job);
+
 /** Rename the last turn's report to the next free result-N.md, so it can't pass for the next one. Returns the undo. */
 export function setAsideReport(job: JobDir): () => void {
   if (!existsSync(resultPath(job))) return () => undefined;

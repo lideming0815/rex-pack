@@ -508,6 +508,26 @@ suite("pane driver", { concurrency: 4 }, () => {
     assert.equal((await idle("pi")).status, "done");
   });
 
+  test("a Pi turn is not over while a background subagent runs, or just ended and Pi has yet to answer", async (t) => {
+    const r = rig(t);
+    const j = r.newJob("agy");
+    assert.equal((await r.launch(j)).ok, true);
+    const block = j.job.block_id ?? "";
+    const since = Date.now();
+    const at = (ms: number) => new Date(since + ms).toISOString();
+    const root = { app: "pi", state: "done", updated_at: at(10) };
+    const run = (state: string, ms: number) => ({ id: "subagents/1", app: "pi-subagents", state, updated_at: at(ms) });
+    const wait = async (...records: object[]) => {
+      r.fake.setStatus(block, records as never);
+      return (await waitTurn(r.rexFor(), block, { since, timeoutMs: 500 })).status;
+    };
+    assert.equal(await wait(root, run("working", 5)), "running");
+    assert.equal(await wait(root, run("done", Date.now() - since)), "running", "Pi has yet to answer the run");
+    assert.equal(await wait({ ...root, updated_at: at(20) }, run("done", 15)), "done");
+    assert.equal(await wait(root, run("done", -60_000)), "done", "an older turn's run");
+    assert.equal(await wait({ ...root, app: "antigravity" }, run("working", 5)), "done", "other agents as before");
+  });
+
   test("a follow-up sets the last report aside, so a turn that writes none is no_result", async (t) => {
     const r = rig(t);
     const j = r.newJob("agy");

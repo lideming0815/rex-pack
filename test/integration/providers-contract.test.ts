@@ -1288,6 +1288,25 @@ test("codex: an answer Codex refuses to take is reported in the pane", opts, asy
   assert.ok(notice);
 });
 
+test("codex: a turn ends once its subagent and command do, with the subagent's late reply", opts, async (t) => {
+  const h = harness(t, "codex", { name: "background", prompts: ["background"] });
+  await h.session.open();
+  const id = await h.start("background");
+  await until(() => h.events.some((e) => e.type === "message"), "the main reply");
+  await sleep(100);
+  assert.equal(h.ended(id), undefined, "background work still runs");
+  assert.deepEqual(await h.session.probeTurn!(id), {
+    state: "active",
+    detail: "the main turn ended; waiting for background work: /root/bg; sleep 25",
+  });
+  const waiting = h.events.find((e) => e.type === "turn.background");
+  assert.deepEqual(waiting, { type: "turn.background", nativeTurnId: id, waitingFor: "/root/bg; sleep 25" });
+  await assert.rejects(h.session.steer!(id, "more", randomUUID()), SteerRefused);
+  const end = await until(() => h.ended(id), "the turn's end");
+  assert.equal(end.status, "completed");
+  assert.match(end.appendix ?? "", /Subagent child-thread, after the reply above:\n\nBG_FINISHED/);
+});
+
 test("codex: archive sends thread/archive for the session's own thread", opts, async (t) => {
   const scenario: Scenario = { name: "immediate", prompts: ["fixture"] };
   const h = harness(t, "codex", scenario);

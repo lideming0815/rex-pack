@@ -1,7 +1,7 @@
 // Workers: which agent CLI to start, and how. rex-pack keeps no model list: a worker runs its CLI's default
 // model unless one is picked, and model IDs, effort, speed and saved args pass through untouched.
 import { randomUUID } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Approvals, type Config, type WorkerConfig, workerConfig } from "./config.ts";
 import type { HostSpec } from "./protocol/host.ts";
@@ -29,6 +29,7 @@ interface Adapter {
   neverAsks?: boolean | "structured";
   structuredOnly?: boolean;
   jobDirArgs?: (jobDir: string) => string[];
+  saveReplyArgs?: (jobDir: string) => string[];
   args: string[];
   /** Flags that start the CLI on a session ID rex-pack chose, so the job records which session it is. */
   sessionArgs?: (id: string) => string[];
@@ -126,6 +127,7 @@ const specs: Record<string, Spec> = {
     // SAFETY: Pi has no folder sandbox or approval prompts, and acts with the user's full permissions.
     args: ["--extension", PI_REX_STATUS],
     fullAccessArgs: ["--extension", PI_REX_STATUS],
+    saveReplyArgs: (jobDir) => ["--rex-pack-report", join(jobDir, "result.md")],
     neverAsks: true,
     sessionArgs: (id) => ["--session-id", id],
   },
@@ -266,6 +268,7 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
           ...(base.approvalArgs?.(w.approvals, saved) ?? []),
           ...(base.jobDirArgs?.(jobDir) ?? []),
         ]),
+        ...(base.saveReplyArgs?.(jobDir) ?? []),
         ...(sep < 0 ? saved : saved.slice(0, sep)),
         ...(w.effort && base.effortArgs ? base.effortArgs(w.effort) : []),
         ...(w.speed && base.speedArgs ? base.speedArgs(w.speed) : []),

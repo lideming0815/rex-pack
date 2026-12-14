@@ -3,6 +3,7 @@ import type { HostSpec, LogEvent } from "../protocol/host.ts";
 import { type Failure, type ProviderSession, transportFailure } from "../protocol/session.ts";
 import { within } from "../sys/process.ts";
 import type { EventLog } from "./eventlog.ts";
+import { waitedFor } from "./reply.ts";
 import {
   type ActiveTurn,
   type Continuation,
@@ -12,7 +13,7 @@ import {
   STOPPED,
   type TurnBy,
 } from "./retry.ts";
-import { eventsForEpoch, readTurnInput } from "./state.ts";
+import { eventsForEpoch, freshReport, readTurnInput } from "./state.ts";
 
 type Identity = { accountFingerprint?: string | null; effectiveModel?: string | null };
 type Resume = NonNullable<HostSpec["resume"]>;
@@ -66,6 +67,8 @@ export function replacementHold(spec: HostSpec, prior: LogEvent[], current: Iden
   return null;
 }
 
+const withReply = (reply: string | undefined) => (reply?.trim() ? { reply } : {});
+
 /** What resume reconciliation needs from the host loop. */
 interface ReconcileHost {
   readonly spec: HostSpec;
@@ -80,8 +83,7 @@ interface ReconcileHost {
   active: ActiveTurn | null;
   stopRequested(): boolean;
   parentStopRequested(): boolean;
-  freshReport(sentAt: number): boolean;
-  finishTurn(turn: Pick<ActiveTurn, "turn" | "sentAt" | "model">, ended: Ended): void;
+  finishTurn(turn: Pick<ActiveTurn, "turn" | "sentAt" | "model" | "reply">, ended: Ended): void;
   accept(text: string, commandId: string, by: TurnBy, continuation: Continuation): unknown;
   judge(): void;
   notice(text: string): void;
@@ -158,11 +160,18 @@ export class Reconciler {
   }
 
   /** End the source turn without sending anything, once. `held` marks an outcome nothing resumes by itself. */
-  private settle(status: Ended["status"], extra: Omit<Ended, "status"> = {}, next: "done" | "closed" = "done"): void {
+  private settle(
+    status: Ended["status"],
+    { reply, ...extra }: Omit<Ended, "status"> & { reply?: string } = {},
+    next: "done" | "closed" = "done",
+  ): void {
     this.state = next;
     if (this.settled) return;
     this.settled = true;
-    this.host.finishTurn({ turn: this.r.sourceTurn, sentAt: this.sentAt, model: this.model }, { status, ...extra });
+    this.host.finishTurn(
+      { turn: this.r.sourceTurn, sentAt: this.sentAt, model: this.model, ...(reply ? { reply } : {}) },
+      { status, ...extra },
+    );
   }
 
   private holdFor(why: string): void {
@@ -201,7 +210,7 @@ export class Reconciler {
     if (mismatch) return this.close(mismatch);
     if (this.stopped()) return;
     if (r.restoreWaitResetAt) return this.restoreWait(r.restoreWaitResetAt);
-    if (host.freshReport(this.sentAt)) return this.settle("completed");
+    if (freshReport(host.spec.jobDir, this.sentAt)) return this.settle("completed");
     const delivery = r.delivery ?? "uncertain_dispatch";
     if (delivery === "not_dispatched") {
       if (this.prior.some((e) => e.type === "turn.dispatching" && e.turn === source)) {
@@ -223,7 +232,7 @@ export class Reconciler {
       return this.holdFor(`could not read the provider's history (${message(error)})`);
     }
     if (host.stopping || host.exited || this.stopped()) return;
-    if (host.freshReport(this.sentAt)) return this.settle("completed");
+    if (freshReport(host.spec.jobDir, this.sentAt)) return this.settle("completed");
     this.follow(inspection, delivery === "uncertain_dispatch");
   }
 
@@ -255,8 +264,15 @@ export class Reconciler {
         host.notice(`Following turn ${source}, which the provider is still running.`);
         return host.refresh();
       }
-      case "completed":
-        return this.settle("completed");
+      case "completed": {
+        // The provider's history ends at the reply given before the wait, and the work died with the host.
+        const work = waitedFor(host.spec.hostDir, source);
+        if (work === null) return this.settle("completed", withReply(inspection.reply));
+        return this.send(
+          RESUME_NUDGE,
+          `turn ${source} still waited for background work (${work}) when the host stopped`,
+        );
+      }
       case "failed":
         if (inspection.failure && !inspection.failure.retryable)
           return this.settle("failed", { failure: inspection.failure });
