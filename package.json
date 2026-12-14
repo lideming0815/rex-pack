@@ -1,6 +1,6 @@
 {
   "name": "rex-pack",
-  "version": "0.1.0",
+  "version": "0.1.0+ledger.a345be1",
   "description": "Delegate bounded tasks to other coding agents (Claude Code, Codex, Antigravity agy, and more) in Rex panes, and collect their complete results.",
   "type": "module",
   "license": "MIT",

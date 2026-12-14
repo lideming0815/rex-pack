@@ -11,6 +11,13 @@
   <img src="docs/pack.gif" alt="Your agent launches Claude, Codex, and Muse workers in panes beside it. Each reports its status to Rex, and their reports come back to your agent." width="100%">
 </p>
 
+> [!IMPORTANT]
+> This is **rex-pack-ledger**, a distribution of [rex-pack](https://github.com/boundsj/rex-pack) for a parent agent
+> that hands out work and is not watching the panes. It adds kept reports and an operation log, answers from the
+> parent, and a read-only session panel; the command is still `rex-pack`. [FORK.md](FORK.md) lists every difference
+> from upstream and how upstream's changes are taken in. `rex-pack doctor` prints the version, which ends in the
+> upstream commit it is based on.
+
 > [!NOTE]
 > rex-pack is an independent project. It is not made by, affiliated with, or endorsed by
 > Superlogical, the makers of Rex.
@@ -36,7 +43,7 @@ See [live verification](docs/live-verification.md) for tested versions and cover
 Open your coding agent (Claude Code, Codex, or similar) **inside a Rex terminal** and paste:
 
 ```text
-Set up rex-pack (https://github.com/boundsj/rex-pack) for me.
+Set up rex-pack (https://github.com/lideming0815/rex-pack-ledger) for me.
 
 1. Check prerequisites and tell me what's missing before installing anything:
    - macOS, and you are running inside a Rex pane: `rex whoami --json` works and REX_BLOCK is set
@@ -225,7 +232,7 @@ More detail: [how it works](docs/how-it-works.md) and
   <img src="docs/approvals.gif" alt="A worker's routine commands are approved by the agent's own reviewer. An escalated command appears as an approval box in the worker's pane, and the user types y." width="100%">
 </p>
 
-- **Full access (owner-stack fork, opt-in).** Use `--approvals full-access` on a local `launch` or `run`, or `rex-pack config set WORKER.approvals full-access` for a saved worker.
+- **Full access (this fork, opt-in).** Use `--approvals full-access` on a local `launch` or `run`, or `rex-pack config set WORKER.approvals full-access` for a saved worker.
   This gives the worker your account's file, command and network access, including access to other projects and rex-pack state.
   Use only with trusted tasks, code and workers.
   Codex uses `danger-full-access` and `never`, Claude uses `bypassPermissions`, agy uses `--dangerously-skip-permissions`, and Pi already runs unrestricted.
