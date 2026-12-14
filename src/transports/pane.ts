@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LegacyHostError } from "../host/state.ts";
-import { briefPath, resultPath, saveScreen, screenPath, setAsideReport } from "../jobfiles.ts";
+import { briefPath, keepReport, reportPath, resultPath, saveScreen, screenPath, setAsideReport } from "../jobfiles.ts";
 import {
   type Clock,
   type Ctx,
@@ -19,6 +19,7 @@ import {
   stopRecorded,
   stopRequested,
   type TurnOutcome,
+  type WaitOptions,
   withDispatchLock,
   writeOutcome,
 } from "../lifecycle.ts";
@@ -169,12 +170,13 @@ export class PaneTransport {
     }
     const mine = { turn: pending.turn, maxSeq: Number.MAX_SAFE_INTEGER, pendingCommandId: commandId };
     let sentAt: number;
-    const restoreReport = setAsideReport(job);
+    let restoreReport: (() => void) | undefined;
     try {
+      restoreReport = setAsideReport(job);
       ({ sentAt } = await this.send(pending, text));
     } catch (error) {
       if (!enterMayHaveLanded(error)) {
-        restoreReport();
+        restoreReport?.();
         ctx.store.updateIf(job.id, mine, { pending_command_id: prevPending });
       }
       throw error;
@@ -222,15 +224,13 @@ export class PaneTransport {
     return gone ? "the worker pane closed before its brief was sent" : null;
   }
 
-  async wait(
-    job: Job,
-    { timeoutMs, stallAfterMs, signal }: { timeoutMs: number; stallAfterMs?: number; signal?: AbortSignal },
-  ): Promise<TurnOutcome> {
+  async wait(job: Job, { timeoutMs, stallAfterMs, signal, isCurrent }: WaitOptions): Promise<TurnOutcome> {
     const position = { turn: job.turn, seq: job.event_seq };
     if (!job.block_id || !job.sent_at) return { ...position, status: job.status, detail: job.detail ?? "" };
     const since = Date.parse(job.sent_at);
     const report = resultPath(job);
-    const hasResult = () => (statSync(report, { throwIfNoEntry: false })?.mtimeMs ?? -Infinity) >= since - 1000;
+    const hasResult = () =>
+      (statSync(reportPath(job), { throwIfNoEntry: false })?.mtimeMs ?? -Infinity) >= since - 1000;
     const approvals = join(job.job_dir, "approvals.log");
     const outcome = await waitTurn(
       this.rex,
@@ -264,6 +264,8 @@ export class PaneTransport {
       const detail = status === "blocked" ? (job.detail ?? outcome.detail) : outcome.detail;
       return { ...position, status, detail, stale: true };
     }
+    const savesReply = adapters[job.provider]?.saveReplyArgs !== undefined;
+    if (outcome.status === "done" && savesReply && hasResult() && isCurrent?.()) keepReport(job);
     const captured = await saveScreen(this.rex, job, job.block_id);
     if (outcome.status === "done" && !hasResult()) {
       return { ...position, status: "no_result", detail: `the turn ended without writing ${report}` };
@@ -332,7 +334,7 @@ export class PaneTransport {
 
   report(job: Job): string | null {
     try {
-      return readFileSync(resultPath(job), "utf8");
+      return readFileSync(reportPath(job), "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;

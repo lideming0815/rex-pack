@@ -4,10 +4,17 @@ import { join } from "node:path";
 import { type Job, type Operation, Store } from "./store.ts";
 import { findActor } from "./sys/actor.ts";
 
+/** The instruction that opened a round, and the checkout as it was before that (see `snapshot`). */
+interface RoundStart {
+  command_id: string | null;
+  head: string | null;
+  tree: string | null;
+}
+
 /** SAFETY: what each operation adds to its row. Never a task, an answer, a setting's value or a command line. */
 interface Details {
-  "job.launch": { worker: string; pane: string | null; worktree: boolean; base: string | null };
-  "job.send": { turn: number | null; command_id: string | null; steered: boolean };
+  "job.launch": { worker: string; pane: string | null; worktree: boolean; base: string | null } & RoundStart;
+  "job.send": { turn: number | null; steered: boolean } & RoundStart;
   "job.respond": { request: string; kind: "approve" | "deny" | "answer" };
   "job.resume": { action: string };
   "job.cancel": Record<string, never>;

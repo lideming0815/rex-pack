@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { readEvents } from "../host/eventlog.ts";
 import * as pane from "../host/render.ts";
 import { hostDirectory, hostLiveness, readTurnInput, snapshotPath, viewSources } from "../host/state.ts";
-import { briefPath, resultPath, screenPath } from "../jobfiles.ts";
+import { briefPath, reportPath, screenPath } from "../jobfiles.ts";
 import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { Approvals } from "../protocol/common.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
@@ -138,7 +138,7 @@ export class JobReader {
   private reportTitle(job: Job): string | null {
     if (job.status !== "done") return null;
     const hostDir = hostDirOf(this.stateDir, job);
-    if (hostDir === null) return reportHeadline(read(resultPath(job)) ?? "") || null;
+    if (hostDir === null) return reportHeadline(read(reportPath(job)) ?? "") || null;
     const folded = attempt(() => this.fold(job));
     if (!folded?.state || job.turn === null) return null;
     const secret = (event: LogEvent) =>
@@ -202,7 +202,7 @@ export class JobReader {
           .reverse()
           .map((turn) => ({ label: `第 ${turn} 轮`, path: snapshotPath(hostDir, turn) }))
       : [
-          { label: "本轮", path: resultPath(job) },
+          { label: "本轮", path: reportPath(job) },
           ...count(20).map((n) => ({ label: `之前第 ${n} 份`, path: join(job.job_dir, `result-${n}.md`) })),
         ];
     return reports.filter((report) => fs.existsSync(report.path));

@@ -446,7 +446,7 @@ const COMMANDS: Record<string, Command> = {
   status: command({ ...JOBS, options: { events: B } }, async (io, { values, positionals: [id, ...extra] }) => {
     if (!id || extra.length) throw new Error("status needs JOB");
     const status = await ops.jobStatus(io.ctx([id]), id, { events: values.events === true });
-    if (status.kind !== "events") io.print(status.status);
+    if (status.kind !== "events") io.print({ id, status: status.status.job.status, ...status.status });
     else if (status.events) io.stdout.write(`${status.events}\n`);
     return 0;
   }),
@@ -519,6 +519,9 @@ const COMMANDS: Record<string, Command> = {
   }),
 };
 
+const HELP_FLAGS = new Set(["-h", "--help"]);
+const OWN_HELP = new Set(["wt", "view", "stack", "mcp", "install-cli"]);
+
 async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
@@ -532,6 +535,10 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       `${red(`rex-pack: unknown command ${name}`, errOpts.color)}\n\n${formatUsage(deps.env, stderr as { isTTY?: boolean; columns?: number })}\n`,
     );
     return 2;
+  }
+  if (HELP_FLAGS.has(rest[0] ?? "") && !OWN_HELP.has(name)) {
+    stdout.write(`${formatUsage(deps.env, stdout)}\n`);
+    return 0;
   }
   const noCtx = (): ops.Ctx => {
     throw new Error(`${name} does not use a Rex pane`);
@@ -564,4 +571,12 @@ async function main(argv: string[], deps: CliDeps = {}): Promise<number> {
   }
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+/** A reader that stops early, like `| head`, is no failure of the command. */
+const ignoreClosedPipe = (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EPIPE") throw error;
+};
+
+if (import.meta.main) {
+  process.stdout.on("error", ignoreClosedPipe);
+  process.exitCode = await main(process.argv.slice(2));
+}

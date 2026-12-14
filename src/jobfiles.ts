@@ -1,12 +1,15 @@
 // Files rex-pack keeps in a job directory; screen.txt is staged outside the worker's writable job folder.
-import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Rex, raceRead } from "./rex.ts";
 import type { Job } from "./store.ts";
 
 type JobDir = Pick<Job, "job_dir">;
+type RoundFiles = Pick<Job, "job_dir" | "command_id">;
 type Deadline = { deadline?: number; signal?: AbortSignal };
 export const resultPath = (job: JobDir) => join(job.job_dir, "result.md");
+const keptPath = (job: RoundFiles) => join(job.job_dir, `round-${job.command_id}.md`);
+export const reportPath = (job: RoundFiles) => (existsSync(keptPath(job)) ? keptPath(job) : resultPath(job));
 export const briefPath = (job: JobDir) => join(job.job_dir, "brief.md");
 export const screenPath = (job: JobDir) => join(job.job_dir, "screen.txt");
 
@@ -39,13 +42,26 @@ export const reportRule = (job: JobDir, report: "reply" | "file"): string =>
   report === "reply" ? REPLY_REPORT : fileReport(job);
 
 /** Rename the last turn's report to the next free result-N.md, so it can't pass for the next one. Returns the undo. */
-export function setAsideReport(job: JobDir): () => void {
-  if (!existsSync(resultPath(job))) return () => undefined;
+export function setAsideReport(job: RoundFiles): () => void {
+  const report = reportPath(job);
+  if (!existsSync(report)) return () => undefined;
   let n = 1;
   while (existsSync(join(job.job_dir, `result-${n}.md`))) n++;
   const aside = join(job.job_dir, `result-${n}.md`);
-  renameSync(resultPath(job), aside);
-  return () => renameSync(aside, resultPath(job));
+  // What came after a kept report is not one, as when Pi's extension sets a reply aside.
+  if (report === keptPath(job) && existsSync(resultPath(job)))
+    renameSync(resultPath(job), join(job.job_dir, "interim.md"));
+  renameSync(report, aside);
+  return () => (existsSync(report) ? undefined : renameSync(aside, report));
+}
+
+/** For `reportPath`: a person may go on in the pane of a finished round, and Pi saves the reply to that as well. */
+export function keepReport(job: RoundFiles): void {
+  try {
+    copyFileSync(resultPath(job), keptPath(job), constants.COPYFILE_EXCL);
+  } catch {
+    return;
+  }
 }
 
 const CAPTURE_MS = 1500;

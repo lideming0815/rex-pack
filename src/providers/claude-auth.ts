@@ -22,7 +22,7 @@ const unverified = (fields: Record<string, string | boolean>) =>
     "subscription_unverified",
     `Claude subscription sign-in could not be verified (${Object.entries(fields)
       .map(([key, value]) => `${key}=${value}`)
-      .join(", ")}).`,
+      .join(", ")}). Sign in with \`claude auth login\`.`,
   );
 
 export function checkClaudeAccount(value: unknown): Failure | null {
