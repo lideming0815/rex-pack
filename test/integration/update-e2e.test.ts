@@ -193,6 +193,21 @@ esac`,
   script(join(bin, "claude-wrap"), `echo "claude-wrap $*" >>"$FAKE_ROOT/calls.log"; exec claude "$@"`);
 }
 
+// Linux dash needs the controlling terminal Rex provides for set -m. Keep the wrapper's
+// stdout and stderr on their original pipes so the PTY cannot merge or translate them.
+const SESSION_PTY = `
+import os, pty, sys
+out, err = os.dup(1), os.dup(2)
+pid, master = pty.fork()
+if pid == 0:
+    os.dup2(out, 1)
+    os.dup2(err, 2)
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(status))
+`;
+const PTY_PREFIX = process.platform === "linux" ? ["python3", "-c", SESSION_PTY] : [];
+
 // The fake `rex`: a node script with its state in fake-rex.json and one file per temporary session.
 const FAKE_REX = String.raw`
 import { appendFileSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -233,7 +248,7 @@ else if (cmd === "server" && sub === "stop") {
 } else if (cmd === "hosts") print({ hosts: st.hosts });
 else if (cmd === "ls") print({ sessions: host === "local" ? local.sessions : sessions().filter((s) => s.host === host).map((s) => ({ session_id: s.id, label: s.label })) });
 else if (cmd === "new") {
-  const argv = args.slice(args.indexOf("--") + 1);
+  const argv = [...${JSON.stringify(PTY_PREFIX)}, ...args.slice(args.indexOf("--") + 1)];
   const id = "s" + Math.random().toString(36).slice(2, 10);
   const r = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", env: { ...process.env, FAKE_REX_AS: host }, timeout: 120000 });
   writeFileSync(join(root, "sessions", id + ".json"), JSON.stringify({ id, host, label: args[1], out: r.stdout, code: r.status ?? 1 }));
@@ -485,19 +500,23 @@ test("--local --yes updates through each method with 0600 redacted logs and no s
   assert.match(claudeLog, /version after: 2\.1\.5/);
 });
 
-test("an active job and a live process keep a CLI in use until --force", { timeout: 120_000 }, async (t) => {
-  const sb = sandbox(t);
-  installFakes(sb);
+function insertRunningJob(sb: Sandbox, id: string, workerName: string) {
   const store = new Store(join(sb.state, "jobs.sqlite"));
   const now = new Date().toISOString();
   store.insert(
     Job.parse({
-      ...{ id: "job-1", parent_block: "block:p", block_id: null, provider: "codex", model: "cli-default" },
+      ...{ id, parent_block: "block:p", block_id: null, provider: "codex", model: "cli-default" },
       ...{ label: "busy", workdir: sb.root, job_dir: sb.root, status: "running", detail: null, created_at: now },
-      ...{ sent_at: null, finished_at: null, worker_name: "codex" },
+      ...{ sent_at: null, finished_at: null, worker_name: workerName },
     }),
   );
   store.close();
+}
+
+test("an active job and a live process keep a CLI in use until --force", { timeout: 120_000 }, async (t) => {
+  const sb = sandbox(t);
+  installFakes(sb);
+  insertRunningJob(sb, "job-1", "codex");
   const grok = join(sb.root, "mise", "installs", "grok", "1.0.0", "bin", "grok");
   const live = spawn("/bin/sh", [grok, "serve"], { env: sb.env, stdio: "ignore" });
   t.after(() => live.kill("SIGKILL"));
@@ -523,6 +542,16 @@ test("an active job and a live process keep a CLI in use until --force", { timeo
   }
 });
 
+function buildRexArchive(sb: Sandbox) {
+  const stage = join(sb.root, "stage", "rex-9.9.9");
+  script(join(stage, "rex"), `echo "rex 9.9.9"`);
+  const tarball = join(sb.root, "rex.tar.gz");
+  assert.equal(spawnSync("tar", ["-czf", tarball, "-C", join(sb.root, "stage"), "rex-9.9.9"]).status, 0);
+  const body = readFileSync(tarball);
+  const sha = createHash("sha256").update(body).digest("hex");
+  return { body, sha };
+}
+
 async function serve(t: TestContext, body: Buffer): Promise<string> {
   const server = createServer((req, res) => {
     if (req.url !== "/rex.tar.gz") return res.writeHead(404).end();
@@ -547,13 +576,8 @@ function archiveRun(sb: Sandbox, args: string[]): Promise<{ status: number | nul
 
 test("ARCHIVE_SCRIPT verifies SHA-256, swaps atomically, and leaves the binary alone on a bad hash", async (t) => {
   const sb = sandbox(t);
-  const stage = join(sb.root, "stage", "rex-9.9.9");
-  script(join(stage, "rex"), `echo "rex 9.9.9"`);
-  const tarball = join(sb.root, "rex.tar.gz");
-  assert.equal(spawnSync("tar", ["-czf", tarball, "-C", join(sb.root, "stage"), "rex-9.9.9"]).status, 0);
-  const body = readFileSync(tarball);
+  const { body, sha } = buildRexArchive(sb);
   const url = await serve(t, body);
-  const sha = createHash("sha256").update(body).digest("hex");
   const dir = join(sb.root, "opt", "rex");
   const dest = script(join(dir, "rex"), `echo "rex 1.0.0"`);
   const before = readFileSync(dest, "utf8");
@@ -576,12 +600,13 @@ test("ARCHIVE_SCRIPT verifies SHA-256, swaps atomically, and leaves the binary a
   assert.equal(spawnSync(dest, ["version"], { encoding: "utf8" }).stdout.trim(), "rex 9.9.9");
   assert.equal(statSync(dest).mode & 0o111, 0o111);
   assert.deepEqual(leftovers(), []);
-  const again = await archiveRun(sb, [url, sha, "9.9.9", dest]);
+  const again = await archiveRun(sb, [url.replace("rex.tar.gz", "missing.tar.gz"), sha, "9.9.9", dest]);
   assert.match(again.stdout, /already at 9\.9\.9/);
 });
 
 function wrapper(sb: Sandbox, nonce: string, secs: number, expectHost: string, cmd: string[]) {
-  const r = spawnSync("/bin/sh", ["-c", REMOTE_WRAPPER, "w", nonce, String(secs), sb.root, expectHost, ...cmd], {
+  const argv = [...PTY_PREFIX, "/bin/sh", "-c", REMOTE_WRAPPER, "w", nonce, String(secs), sb.root, expectHost, ...cmd];
+  const r = spawnSync(argv[0]!, argv.slice(1), {
     env: sb.env,
     encoding: "utf8",
     timeout: 60_000,
@@ -644,6 +669,7 @@ test("fleet discovery groups host IDs, flags identity conflicts, probes remotes,
     rexState(sb, {
       hosts: [
         { label: "Alpha Studio", host_id: "H-A", endpoints: ["https://alpha.tail.ts.net"] },
+        { label: "ALPHA STUDIO", host_id: "H-A", icon: "star", endpoints: [] },
         { label: "alpha-mini", host_id: "H-A", endpoints: ["https://alpha-mini.tail.ts.net"] },
         { label: "alpha-ssh", endpoints: ["ssh://alpha"] },
         { label: "imposter", host_id: "H-I", endpoints: ["https://me.tail.ts.net"] },
@@ -1232,8 +1258,8 @@ test("renderPlan, renderLiveFrame, renderSummary, and renderSettledLine fit ever
       const summary = d5Flat(outputs.summary);
       assert.equal(d5Unwrap(outputs.summary.replace(D5_ESC, ""), "log: "), D5_LONG_LOG, `full log path ${mode}`);
       assert.match(summary, /Mercury\.local \/ codex: exit 1: npm ERR! code EACCES permission denied/);
-      assert.match(summary, /old-box: not reachable: connection refused/);
-      assert.match(summary, /Restart pending:/);
+      assert.equal(summary.split("connection refused").length, 2);
+      assert.match(summary, /0\.1\.0 running, 0\.1\.1 on disk\. Restart pending/);
       assert.match(d5Flat(outputs.settled), /afk \/ codex: failed:/);
     }
   }
@@ -1354,6 +1380,20 @@ test("createLiveDisplay is append-only ASCII with zero escapes for every plain m
   }
 });
 
+test("an unreachable host gets one warning and a shared log directory", () => {
+  const report = d5Report();
+  const host = report.hosts[2]!;
+  host.error =
+    "server status request timed out after 10s; increase --timeout: context deadline exceeded (log: /tmp/probe.log)";
+  report.hosts = [host];
+  report.summary = summarizeReport(report);
+  const summary = d5Flat(renderSummary(report, D5_PLAIN(80)));
+  assert.match(summary, /old-box .*not reachable: server status request timed out after 10s/);
+  assert.equal(summary.split("old-box").length, 2);
+  assert.doesNotMatch(summary, /Failures:|deadline exceeded|probe.log/);
+  assert.match(summary, /Logs: /);
+});
+
 test("host labels and errors never show credentials, and long labels stay ASCII at 40 columns", () => {
   const label = "https://jesse:hunter2@rex-afk.example.ts.net/?token=qwerty123456&sig=abcdef";
   const p = d5Plan(false);
@@ -1453,11 +1493,11 @@ test("discovery errors, cleanup warnings, and pending restarts are named plainly
   r.hosts[1]!.results[0] = d5Result("rex-server", {
     ...{ status: "restart_pending", reason: "active_sessions", beforeVersion: "0.1.0" },
     ...{ afterVersion: "0.2.0", diskVersion: "0.2.0" },
-    note: "disk already at 0.2.0, running 0.1.0; restart skipped (active sessions)",
+    note: "already on disk (active sessions)",
   });
   assert.match(
     d5Flat(renderSummary(r, D5_PLAIN(120))),
-    /afk: Rex Server 0\.2\.0 is on disk but 0\.1\.0 is still running/,
+    /0\.1\.0 running, 0\.2\.0 already on disk \(active sessions\)\. Restart pending/,
   );
   assert.match(renderSummary(r, D5_UTF8(100)), /🔁/);
 });
@@ -1659,16 +1699,7 @@ test("5b: targets sharing one installation are updated once, and a busy member k
   assert.ok(claude.aliases.includes("claude-pinned"), String(claude.aliases));
   assert.match(claude.label, /, claude-pinned \(claude at \S+\/bin\/claude\)$/);
 
-  const store = new Store(join(sb.state, "jobs.sqlite"));
-  const now = new Date().toISOString();
-  store.insert(
-    Job.parse({
-      ...{ id: "job-pinned", parent_block: "block:p", block_id: null, provider: "codex", model: "cli-default" },
-      ...{ label: "busy", workdir: sb.root, job_dir: sb.root, status: "running", detail: null, created_at: now },
-      ...{ sent_at: null, finished_at: null, worker_name: "claude-pinned" },
-    }),
-  );
-  store.close();
+  insertRunningJob(sb, "job-pinned", "claude-pinned");
   const busy = await b5Plan(sb, only);
   assert.deepEqual([busy.get("claude-pinned")!.status, busy.get("claude-pinned")!.reason], ["skipped", "in_use"]);
   const folded = busy.get("claude")!;
@@ -1754,10 +1785,7 @@ case "$*" in *show*) printf 'LoadState=loaded\\nActiveState=active\\nMainPID=${S
     ["restart_pending", "1.0.0", "1.0.0"],
     pending.note ?? "",
   );
-  assert.match(
-    pending.note ?? "",
-    /updated on disk \(1\.1\.0\); restart pending \(the loaded service was not verified/,
-  );
+  assert.match(pending.note ?? "", /installed \(the loaded service was not verified/);
   const calls = sb.calls();
   assert.ok(calls.includes("brew upgrade rex"));
   assert.ok(
@@ -2026,11 +2054,8 @@ test("5c: a coordinator inside the local Rex Server defers a forced local restar
     assert.equal(r.code, 0, `${name}: ${r.stdout}\n${r.stderr}`);
     const rex = resultsOf(parse<ReportJson>(r)).get("rex-server")!;
     assert.equal(rex.status, "restart_pending", `${name}: ${rex.note}`);
-    assert.match(
-      rex.note ?? "",
-      /updated on disk \(1\.1\.0\); restart deferred \(coordinator is running inside this Rex server\)/,
-      name,
-    );
+    const state = name === "REX_SESSION" ? "installed" : "already on disk";
+    assert.equal(rex.note, `${state} (coordinator is running inside this Rex server)`, name);
     assert.equal(rex.afterVersion, "1.0.0", name);
     assert.match(readFileSync(rex.logPath!, "utf8"), /restart: deferred/, name);
   }
@@ -2056,12 +2081,7 @@ test("5c: ARCHIVE_SCRIPT refuses symlinked, read-only, and mid-update replaced b
   timeout: 120_000,
 }, async (t) => {
   const sb = sandbox(t);
-  const stage = join(sb.root, "stage", "rex-9.9.9");
-  script(join(stage, "rex"), `echo "rex 9.9.9"`);
-  const tarball = join(sb.root, "rex.tar.gz");
-  assert.equal(spawnSync("tar", ["-czf", tarball, "-C", join(sb.root, "stage"), "rex-9.9.9"]).status, 0);
-  const body = readFileSync(tarball);
-  const sha = createHash("sha256").update(body).digest("hex");
+  const { body, sha } = buildRexArchive(sb);
   const os = process.platform === "darwin" ? "darwin" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "amd64";
   const hook: { fn: (() => void) | null } = { fn: null };
