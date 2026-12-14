@@ -299,12 +299,35 @@ export function resumeMismatch(resume: HostSpec["resume"], sessionId: string, mo
 export type Result = Extract<Sdk.SDKMessage, { type: "result" }>;
 type TurnError = { errorText?: string | undefined; rejectedResetAt?: number | undefined };
 
+// PROTOCOL: an error result can include calls refused without a safety verdict or human approval.
+// Retrying is not automatic: the turn may already have made other changes.
+export function autoModeUncheckedFailure(frame: Result): Failure | undefined {
+  if (frame.subtype !== "success" || !frame.is_error) return undefined;
+  const denials = Array.isArray(frame.permission_denials) ? frame.permission_denials : [];
+  const unchecked = denials.filter((denial) => denial.auto_mode_unchecked !== undefined);
+  if (unchecked.length === 0) return undefined;
+  const reasons = new Set(unchecked.map((denial) => denial.auto_mode_unchecked));
+  let why = "the required checks or approvals were unavailable";
+  if (reasons.size === 1) {
+    if (reasons.has("nobody_to_ask")) why = "nobody was available to approve the request";
+    if (reasons.has("no_verdict")) why = "the safety check gave no verdict";
+    if (reasons.has("no_check_in_session")) why = "the safety check does not run in this session";
+  }
+  const calls = unchecked.length === 1 ? "1 tool call" : `${unchecked.length} tool calls`;
+  const message =
+    `Claude refused ${calls} because ${why}. ` +
+    "The refused calls did not run. Retry the task later, or run the worker with --approvals ask so a person can approve them.";
+  return { class: "provider", message, code: "auto_mode_unchecked", retryable: false };
+}
+
 /** Classifies a failed result. Without a structured reset, uses one Claude's message names; never guesses. */
 export function resultFailure(
   frame: Result,
   turn: TurnError,
   native: { code?: string | undefined; status?: number | undefined },
 ): Failure {
+  const unchecked = autoModeUncheckedFailure(frame);
+  if (unchecked) return unchecked;
   const errors = "errors" in frame && Array.isArray(frame.errors) ? frame.errors : [];
   const parts: unknown[] = [turn.errorText, ...(frame.subtype === "success" ? [frame.result] : errors)];
   const text = parts.filter((part) => typeof part === "string" && part !== "").join("\n");

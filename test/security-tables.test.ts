@@ -66,7 +66,7 @@ table("codex pane approvals keep workspace-write and on-request, and honor expli
   ],
   [
     { approvals: "ask", args: networkOverride },
-    [...paneBase, "-a", "on-request", "--add-dir", "/job", ...networkOverride],
+    [...paneBase, "-a", "on-request", "-c", 'approvals_reviewer="user"', "--add-dir", "/job", ...networkOverride],
   ],
   [{ approvals: "auto", args: ["-a", "never"] }, [...paneBase, "--add-dir", "/job", "-a", "never"]],
   [
@@ -78,6 +78,97 @@ table("codex pane approvals keep workspace-write and on-request, and honor expli
     [...paneBase, "-a", "on-request", "--add-dir", "/job", "--approve-for-me"],
   ],
 ]);
+
+test("ask rejects native approval overrides during worker resolution, including variants and aliases", () => {
+  const conflicts = {
+    codex: [
+      ["--approve-for-me"],
+      ["--yolo"],
+      ["--full-auto"],
+      ["--dangerously-bypass-approvals-and-sandbox"],
+      ["-s", "danger-full-access"],
+      ["--config", 'sandbox_mode="danger-full-access"'],
+      ["-a", "never"],
+      ["-anever"],
+      ["--ask-for-approval=never"],
+      ["-c", 'approvals_reviewer = "auto_review"'],
+      ["-capproval_policy=never"],
+      ["--config=approvals_reviewer=auto_review"],
+      ["--config", "approval_policy=never"],
+      ["-c", "approvals_reviewer=user", "-c=approvals_reviewer=auto_review"],
+    ],
+    "claude-code": [
+      ["--permission-mode", "auto"],
+      ["--permission-mode=bypassPermissions"],
+      ["--permission-mode", "manual", "--permission-mode=auto"],
+      ["--dangerously-skip-permissions"],
+      ["--allowedTools", "Bash"],
+      ["--allowed-tools=Edit"],
+      ["--settings", "settings.json"],
+    ],
+    neon: [
+      ["--mode", "auto"],
+      ["--mode=accept-edits"],
+      ["-mode=auto"],
+      ["--dangerously-skip-permissions"],
+      ["--settings={}"],
+    ],
+  };
+  for (const [use, cases] of Object.entries(conflicts)) {
+    for (const args of cases) {
+      const config = { workers: { custom: { use, args, approvals: "auto" as const } } };
+      assert.throws(
+        () => resolveWorker("custom", config, undefined, undefined, "ask"),
+        /approvals ask/,
+        args.join(" "),
+      );
+      assert.deepEqual(resolveWorker("custom", config).args("/job").slice(-args.length), args);
+    }
+  }
+});
+
+test("saved ask also checks the model flag and refuses pinned agy ACP even with extra args", () => {
+  for (const [use, modelFlag] of [
+    ["codex", "-a"],
+    ["claude", "--permission-mode"],
+    ["agy", "--mode"],
+  ] as const) {
+    const custom = { use, modelFlag, transport: "pane" as const, approvals: "ask" as const };
+    assert.throws(() => resolveWorker("custom", { workers: { custom } }, "auto"), /approvals ask/);
+  }
+  const agy = { transport: "structured" as const, args: ["--sandbox"] };
+  assert.throws(
+    () => resolveWorker("agy", { workers: { agy } }, undefined, undefined, "ask"),
+    /ask-first approvals over ACP/,
+  );
+});
+
+test("ask pins manual pane modes, keeps benign options and leaves positional arguments alone", () => {
+  const args = ["--verbose", "--", "--permission-mode=auto"];
+  const claude = resolveWorker("claude", { workers: { claude: { args } } }, undefined, undefined, "ask");
+  assert.deepEqual(claude.args("/job"), ["--permission-mode", "manual", "--add-dir", "/job", ...args]);
+  const manual = { workers: { claude: { args: ["--permission-mode=manual"], approvals: "ask" as const } } };
+  assert.deepEqual(resolveWorker("claude", manual).args("/job"), ["--add-dir", "/job", "--permission-mode=manual"]);
+  const auto = resolveWorker("claude", { workers: { claude: { args: ["--verbose"] } } });
+  assert.deepEqual(auto.args("/job"), ["--permission-mode", "auto", "--add-dir", "/job", "--verbose"]);
+  const agy = resolveWorker("agy", { workers: { agy: { args: ["--sandbox"] } } }, undefined, undefined, "ask");
+  assert.deepEqual(agy.args("/job"), ["--add-dir", "/job", "--sandbox"]);
+  for (const args of [
+    ["-a", "untrusted"],
+    ["-c", 'approval_policy="untrusted"'],
+  ]) {
+    assert.deepEqual(codexPane({ approvals: "ask", args }), [
+      ...paneBase,
+      "-c",
+      'approvals_reviewer="user"',
+      "--add-dir",
+      "/job",
+      ...args,
+    ]);
+  }
+  const saved = ["-aon-request", "--config=approvals_reviewer=user", "--", "--approve-for-me"];
+  assert.deepEqual(codexPane({ approvals: "ask", args: saved }), [...paneBase, "--add-dir", "/job", ...saved]);
+});
 
 table("isCredentialName judges flag and variable names by their last word", isCredentialName, [
   ["--token", true],
@@ -753,28 +844,26 @@ table("hostHeaderName: well-formed Host headers only, brackets and port removed"
   [null, null],
 ]);
 
-const allowed = ([host, origin, auth]: readonly [string | null | undefined, string | null | undefined, boolean]) =>
-  hostAndOriginAllowed({ host, origin }, auth);
-table("hostAndOriginAllowed: loopback-only without a token; with one, Origin is loopback or the Host", allowed, [
-  [["127.0.0.1:7429", undefined, false], true],
-  [["localhost:7429", "http://localhost:3000", false], true],
-  [["[::1]:7429", "http://127.0.0.1", false], true],
-  [["evil.example", undefined, false], false],
-  [["127.0.0.1:7429", "http://evil.example", false], false],
-  [["127.0.0.1:7429", "null", false], false],
-  [["127.0.0.1:7429", "not a url", false], false],
-  [["127.0.0.1:7429", "file:///etc/passwd", false], false],
-  [["node.ts.net", undefined, true], true],
-  [["node.ts.net", "https://node.ts.net", true], true],
-  [["node.ts.net", "https://NODE.ts.net:8443", true], true],
-  [["node.ts.net", "http://localhost:5173", true], true],
-  [["node.ts.net", "https://evil.example", true], false],
-  [["node.ts.net", "https://node.ts.net.evil.example", true], false],
-  [[undefined, undefined, true], false],
-  [["", undefined, true], false],
-  [[null, undefined, true], false],
-  [["127.0.0.1:7429", null, true], false],
-  [["127.0.0.1:7429", null, false], false],
+const allowed = ([host, origin]: readonly [string | null | undefined, string | null | undefined]) =>
+  hostAndOriginAllowed({ host, origin });
+table("hostAndOriginAllowed: after authentication, Origin is loopback or the Host", allowed, [
+  [["127.0.0.1:7429", undefined], true],
+  [["localhost:7429", "http://localhost:3000"], true],
+  [["[::1]:7429", "http://127.0.0.1"], true],
+  [["127.0.0.1:7429", "http://evil.example"], false],
+  [["127.0.0.1:7429", "null"], false],
+  [["127.0.0.1:7429", "not a url"], false],
+  [["127.0.0.1:7429", "file:///etc/passwd"], false],
+  [["node.ts.net", undefined], true],
+  [["node.ts.net", "https://node.ts.net"], true],
+  [["node.ts.net", "https://NODE.ts.net:8443"], true],
+  [["node.ts.net", "http://localhost:5173"], true],
+  [["node.ts.net", "https://evil.example"], false],
+  [["node.ts.net", "https://node.ts.net.evil.example"], false],
+  [[undefined, undefined], false],
+  [["", undefined], false],
+  [[null, undefined], false],
+  [["127.0.0.1:7429", null], false],
 ]);
 
 test("bearerMatches: only `Bearer <token>` for the expected digest; duplicates never match", () => {

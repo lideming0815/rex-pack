@@ -53,28 +53,35 @@ export async function inspectWorkers(
 ) {
   const workers = opts.configured
     ? Object.entries(config.workers ?? {}).map(([id, saved]) => {
-        const worker = resolveWorker(id, config);
-        return {
-          id,
-          name: saved.name ?? id,
-          notes: saved.notes ?? "",
-          provider: worker.adapter.name,
-          model: worker.model ?? CLI_DEFAULT,
-          effort: worker.effort,
-          speed: worker.speed,
-          approvals: worker.approvals,
-          installed: onPath(worker.command, opts.cwd),
-        };
+        const shown = { id, name: saved.name ?? id, notes: saved.notes ?? "" };
+        try {
+          const worker = resolveWorker(id, config);
+          return {
+            ...shown,
+            provider: worker.adapter.name,
+            model: worker.model ?? CLI_DEFAULT,
+            effort: worker.effort,
+            speed: worker.speed,
+            approvals: worker.approvals,
+            installed: onPath(worker.command, opts.cwd),
+          };
+        } catch (error) {
+          // Listed with the reason, so one profile that cannot launch does not hide the others.
+          return { ...shown, error: error instanceof Error ? error.message : String(error) };
+        }
       })
     : listWorkers(config, opts);
   if (!opts.check) return workers;
   return await Promise.all(
     workers.map(async (worker) => ({
       ...worker,
-      check: await checkWorker(resolveWorker("id" in worker ? worker.id : worker.name, config), {
-        installed: worker.installed,
-        ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-      }),
+      check:
+        "error" in worker
+          ? null
+          : await checkWorker(resolveWorker("id" in worker ? worker.id : worker.name, config), {
+              installed: worker.installed,
+              ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+            }),
     })),
   );
 }

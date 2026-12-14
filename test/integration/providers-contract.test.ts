@@ -831,6 +831,31 @@ test("claude: ANTHROPIC_* and CLAUDE_CODE_* credentials in the parent env never 
   assert.ok(launch.env.includes("CLAUDE_CONFIG_DIR"), "the worker's config folder is set");
 });
 
+for (const [reason, explanation] of [
+  ["no_check_in_session", /does not run in this session/],
+  ["no_verdict", /gave no verdict/],
+  ["nobody_to_ask", /nobody was available to approve/],
+] as const) {
+  test(`claude: an unchecked tool refusal (${reason}) fails clearly`, opts, async (t) => {
+    const turns = [{ text: "tried", autoModeUnchecked: reason }, { text: "still here" }];
+    const scenario = claudeScenario("unchecked", { turns }, { prompts: ["unchecked", "next"] });
+    const h = harness(t, "claude", scenario);
+    await h.session.open();
+    const {
+      ends: [refused, next],
+    } = await run(h, scenario);
+    assert.equal(refused?.status, "failed", JSON.stringify(refused));
+    assert.equal(refused?.failure?.class, "provider");
+    assert.equal(refused?.failure?.code, "auto_mode_unchecked");
+    assert.equal(refused?.failure?.retryable, false);
+    assert.match(refused?.failure?.message ?? "", /did not run/);
+    assert.match(refused?.failure?.message ?? "", /--approvals ask/);
+    assert.match(refused?.failure?.message ?? "", explanation);
+    // The session survives: the refusal ends one turn, not the worker.
+    assert.equal(next?.status, "completed", JSON.stringify(next));
+  });
+}
+
 test("claude: a non-plan account is refused as sign_in before any prompt", opts, async (t) => {
   const accounts = [
     { subscriptionType: "max", apiProvider: "firstParty", apiKeySource: "ANTHROPIC_API_KEY" },
@@ -964,6 +989,12 @@ for (const link of ["symlink", "hardlink"] as const) {
     assert.throws(() => readFileSync(join(h.dirs.jobDir, "approvals.log")), { code: "ENOENT" });
   });
 }
+
+test("claude: ask explicitly selects the SDK's default permission mode", opts, async (t) => {
+  const h = harness(t, "claude", { name: "manual", prompts: [], approvals: "ask" });
+  await h.session.open();
+  assert.ok(h.installed.claude?.launches()[0]?.args.includes("--permission-mode=default"));
+});
 
 test("claude: fast mode is confirmed on init and on the result when the CLI reports it on", opts, async (t) => {
   const scenario = claudeScenario(
@@ -1451,6 +1482,15 @@ for (const [method, spec] of [
     assert.equal(thread?.sandbox, "danger-full-access");
     assert.equal(thread?.config, undefined);
     assert.deepEqual(frames.find((frame) => frame.method === "turn/start")?.params?.sandboxPolicy, sandbox);
+  });
+
+  test(`codex: ${method} refuses automatic review when ask is requested`, opts, async (t) => {
+    const codex = { thread: { approvalsReviewer: "auto_review" } };
+    const h = harness(t, "codex", { name: "immediate", prompts: [], approvals: "ask", codex, spec });
+    await assert.rejects(h.session.open(), { class: "provider", message: /reviewer user/ });
+    const params = wireFrames(h).find((frame) => frame.method === method)?.params;
+    assert.equal(params?.approvalPolicy, "on-request");
+    assert.equal(params?.approvalsReviewer, "user");
   });
 
   test(`codex: ${method} turns off inherited network access with a dotted config override`, opts, async (t) => {

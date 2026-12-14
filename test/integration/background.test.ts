@@ -175,6 +175,20 @@ test("claude: a message sent while background work runs is answered before the t
   assert.equal(c.ended()?.status, "completed");
 });
 
+test("claude: a refusal in a turn the background work woke is not lost while a message waits", async (t) => {
+  const c = await claude(t);
+  c.push(init, c.tasks(sub), c.say("STARTED"), result({ user_message_uuids: [c.id] }));
+  await sleep(50);
+  const steer = randomUUID();
+  await c.session.steer(c.id, "also this", steer);
+  const denials = [{ auto_mode_unchecked: "no_verdict" }];
+  c.push(c.tasks(), result({ origin: { kind: "task-notification" }, is_error: true, permission_denials: denials }));
+  c.push(init, c.say("BOTH"), result({ user_message_uuids: [steer] }));
+  await sleep(120);
+  const ended = c.ended();
+  assert.deepEqual([ended?.status, ended?.failure?.code], ["failed", "auto_mode_unchecked"]);
+});
+
 const hold = (b: Background, finish: (left: unknown[]) => void) => b.hold({ emit: () => undefined }, "t", finish);
 
 test("background: subagents are waited for without a limit, commands are not", async () => {

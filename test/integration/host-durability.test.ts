@@ -292,6 +292,7 @@ function hostJob(t: TestContext, script: unknown, options: FixtureOptions = {}) 
     return transport.launch(job, {
       worker,
       trust: true,
+      inParentFolder: true,
       trustHooks: false,
       timeoutMs,
       anchor: "parent",
@@ -706,11 +707,24 @@ test("lock registry: child processes racing takeLock on one key hold it strictly
 test("lock registry: a dead holder's claim goes to exactly one racing reclaimer, and a fresh dead claim waits out STALE_MS", async (t) => {
   const key = join(shortRoot(t), "job.dispatch.lock");
   const dead = await deadPid();
-  seedClaim(key, { ...dead, ageMs: 31_000 });
+  const staleId = seedClaim(key, { ...dead, ageMs: 31_000 });
   const children = await Promise.all([1, 2, 3, 4, 5].map(() => contender(t)));
-  const outcomes = children.map((child) => child.next((event) => event.ev === "entered" || event.ev === "busy"));
-  for (const child of children) child.send({ op: "take", target: key, mode: "try" });
-  const results = await Promise.all(outcomes);
+  // Nonblocking attempts can all hit SQLite contention. Race again only if nobody changed the stale claim.
+  const results = await until(
+    async () => {
+      for (const child of children) child.send({ op: "take", target: key, mode: "try" });
+      const round = await Promise.all(children.map((child) => child.next((e) => e.ev !== "handoff")));
+      if (!round.every((event) => event.ev === "busy")) return round;
+      assert.equal(readLockClaim(key)?.claimId, staleId);
+      return undefined;
+    },
+    8000,
+    "one contender to reclaim the stale lock",
+  );
+  assert.ok(
+    results.every((event) => event.ev === "entered" || event.ev === "busy"),
+    JSON.stringify(results),
+  );
   const winners = children.filter((_, index) => results[index]!.ev === "entered");
   assert.equal(winners.length, 1, JSON.stringify(results));
   const handoffs = children.flatMap((child) => child.seen.filter((event) => event.ev === "handoff"));
@@ -1144,6 +1158,7 @@ test("resume: a host killed mid-turn is replaced by epoch 2, which sends the res
   assert.equal(readFileSync(turnInputPath(f.hostDir, 1), "utf8"), "the brief");
   assert.equal(f.report(2), `resumed: ${RESUME_NUDGE}`);
   const spec = JSON.parse(readFileSync(join(f.hostDir, "spec.json"), "utf8"));
+  assert.equal(spec.trust.inParentFolder, true);
   assert.deepEqual([spec.epoch, spec.resume?.nativeSessionId], [2, "thread-r"]);
   // The continuation was dispatched once: deciding again holds rather than sending it twice.
   const again = evaluateResume({
@@ -1174,6 +1189,46 @@ function decide(f: ReturnType<typeof hostJob>, row: Job) {
   assert.ok(decision.action === "resume", JSON.stringify(decision));
   return decision;
 }
+
+test("resume trust: explicit folder trust does not follow a replacement symlink", async (t) => {
+  const f = hostJob(t, resumable);
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const row = await f.send();
+  await until(() => ofType(f.events(), "turn.confirmed")[0]);
+  await f.killHost();
+  const moved = join(f.root, "moved");
+  fs.renameSync(row.workdir, moved);
+  fs.symlinkSync(moved, row.workdir);
+  const outcome = await f.transport.takeover(row, planOf(decide(f, row)), {
+    anchor: "parent",
+    split: "right",
+    opened: () => assert.fail("opened replacement pane"),
+  });
+  assert.ok(!outcome.ok && outcome.held);
+  assert.match(outcome.detail, /folder changed/);
+  assert.equal(f.openedArgs.length, 1);
+});
+
+test("resume trust: automatic recovery holds new Codex hooks before replacing the spec or pane", async (t) => {
+  const f = hostJob(t, resumable);
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const row = await f.send();
+  await until(() => ofType(f.events(), "turn.confirmed")[0]);
+  const store = new Store(join(f.state, "jobs.sqlite"));
+  t.after(() => store.close());
+  store.insert(Job.parse({ ...row, host_epoch: 1 }));
+  await f.killHost();
+  const file = join(f.hostDir, "spec.json");
+  const before = readFileSync(file, "utf8");
+  mkdirSync(join(row.workdir, ".codex"));
+  writeFileSync(join(row.workdir, ".codex", "config.toml"), "[hooks]\n");
+  const [entry] = await recover({ store, rex: f.rex, stateDir: f.state, parentBlock: "parent", config: {} });
+  assert.equal(entry?.action, "hold");
+  assert.match(entry?.reason ?? "", /--trust-hooks/);
+  assert.equal(store.get(row.id).held_for_inspection, true);
+  assert.equal(f.openedArgs.length, 1);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
 
 test("recover: a parent that comes back resumes its dead host job in a new epoch automatically", async (t) => {
   const f = hostJob(t, resumable);
