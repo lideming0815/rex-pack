@@ -54,6 +54,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | agy-acp | fix | agy's `ask_question` form used to print and end the turn with no report; it is now a question. `send` steers a running agy turn. |
 | long-followups | fix | A pane refused a long or multi-line follow-up typed as one line; it is saved in the job folder and read from there. |
 | pi-status | fix | A Pi turn stopped in the pane, or a dialog closed after the turn, no longer leaves the worker reported as working. |
+| pane-names | stance | A worker's pane and tab are named after its task and worker, not the job ID, which says nothing about the work. `--label` still wins, and the job record is unchanged. |
 | narrow-pane | fix | A prompt a narrow pane wraps mid-word is still recognised as typed. |
 
 ## Files upstream has that this fork changes
@@ -63,7 +64,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `.github/workflows/ci.yml` | contract |
 | `CONTRIBUTING.md` | contract, view |
 | `README.md` | identity, full-access, worker-profiles, contract, view, turn-cards, operations, reply-report, round-facts |
-| `docs/how-it-works.md` | operations, reply-report, round-facts |
+| `docs/how-it-works.md` | operations, reply-report, round-facts, pane-names |
 | `docs/http-mcp.md` | contract |
 | `docs/protocols.md` | claude-write-guard, cli-answer, agy-acp |
 | `package-lock.json` | identity |
@@ -83,7 +84,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/host/state.ts` | turn-cards, reply-report |
 | `src/host/steer.ts` | turn-cards |
 | `src/host/terminal.ts` | turn-cards |
-| `src/jobfiles.ts` | cli-answer, reply-report, round-facts, long-followups |
+| `src/jobfiles.ts` | cli-answer, reply-report, round-facts, long-followups, pane-names |
 | `src/jobs.ts` | reply-report, round-facts |
 | `src/lifecycle.ts` | cli-answer, operations, reply-report, round-facts |
 | `src/mcp/context.ts` | operations |
@@ -105,16 +106,16 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/providers/registry.ts` | full-access, agy-acp |
 | `src/providers/tool-summary.ts` | turn-cards |
 | `src/prune.ts` | operations |
-| `src/rex.ts` | reply-report |
+| `src/rex.ts` | reply-report, pane-names |
 | `src/stack/cleanup.ts` | operations |
 | `src/stack/ops.ts` | operations |
 | `src/stack/types.ts` | operations |
 | `src/store.ts` | operations |
 | `src/transport.ts` | round-facts |
-| `src/transports/host-channel.ts` | turn-cards, reply-report, round-facts |
+| `src/transports/host-channel.ts` | turn-cards, reply-report, round-facts, pane-names |
 | `src/transports/host.ts` | turn-cards |
 | `src/transports/pane-driver.ts` | pi-status, narrow-pane |
-| `src/transports/pane.ts` | cli-answer, round-facts, long-followups |
+| `src/transports/pane.ts` | cli-answer, round-facts, long-followups, pane-names |
 | `src/ui/format.ts` | turn-cards |
 | `src/workers.ts` | full-access, operations, reply-report |
 | `src/worktrees.ts` | round-facts |

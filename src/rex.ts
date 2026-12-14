@@ -500,7 +500,9 @@ async function createSession({ state, proc, opts }: SessionCtx, o: OpenPane): Pr
   const label = `rex-pack-${randomBytes(3).toString("hex")}`;
   const options = { cwd: o.dir, command: [o.command, ...o.args] };
   const block = { flavor: "com.superlogical.terminal.shell", label: o.label, options };
-  const payload = JSON.stringify({ label, initial_windows: [{ layout: { block } }] });
+  // A tab of its own is named after its worker; an on-demand session stacks several workers in one.
+  const tab = opts.workerTab ? { window_label: o.label } : {};
+  const payload = JSON.stringify({ label, initial_windows: [{ ...tab, layout: { block } }] });
   const out = await ok(["api", "call", "session.create", "-"], payload, proc);
   const reply = parseReply(out, "session.create") as CreateReply | null;
   const windows = Array.isArray(reply?.initial_windows) ? (reply.initial_windows as { block_ids?: unknown }[]) : [];

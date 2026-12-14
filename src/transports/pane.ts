@@ -5,6 +5,7 @@ import { LegacyHostError } from "../host/state.ts";
 import {
   briefPath,
   keepReport,
+  paneName,
   reportPath,
   resultPath,
   saveInstruction,
@@ -117,7 +118,7 @@ export class PaneTransport {
     try {
       const guard = { isStopped: () => this.isStopped(job.id), dispatch: this.dispatch(job.id) };
       const kind = worker.adapter.kind ? { kind: worker.adapter.kind } : {};
-      const o = { dir: job.workdir, label: job.label, command: pane.command, args: pane.args, ...kind };
+      const o = { dir: job.workdir, label: paneName(job), command: pane.command, args: pane.args, ...kind };
       const timeout = timeoutMs !== undefined ? { timeoutMs } : {};
       started = await start(this.rex, { ...o, anchor, split, opened, trust, ...timeout, ...guard }, this.clock);
       const failure = !started.ok && report ? reportedFailure(report) : null;

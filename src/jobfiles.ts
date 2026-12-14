@@ -6,13 +6,17 @@ import {
   existsSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { briefTask, headline } from "./protocol/brief.ts";
 import { type Rex, raceRead } from "./rex.ts";
+import { sanitizeText } from "./secrets.ts";
 import type { Job } from "./store.ts";
+import { singleLine, truncateWidth } from "./ui/format.ts";
 
 type JobDir = Pick<Job, "job_dir">;
 type RoundFiles = Pick<Job, "job_dir" | "command_id">;
@@ -23,6 +27,14 @@ export const reportPath = (job: RoundFiles) => (existsSync(keptPath(job)) ? kept
 export const briefPath = (job: JobDir) => join(job.job_dir, "brief.md");
 export const instructionPath = (job: JobDir, n: number) => join(job.job_dir, `instruction-${n}.md`);
 export const screenPath = (job: JobDir) => join(job.job_dir, "screen.txt");
+
+/** What Rex calls the worker's pane: its --label, else the first line of its task and who does it. */
+export function paneName(job: Pick<Job, "id" | "label" | "job_dir" | "worker_name" | "provider">): string {
+  if (job.label !== job.id || !existsSync(briefPath(job))) return job.label;
+  const { line } = headline(briefTask(readFileSync(briefPath(job), "utf8")).task);
+  const task = truncateWidth(singleLine(sanitizeText(line)), 60);
+  return task ? `${task} · ${job.worker_name ?? job.provider}` : job.label;
+}
 
 /** How a worker should ask its requester. Only the structured transport can bring an answer back mid-turn. */
 export const questionRule = (job: Pick<Job, "transport">): string =>
