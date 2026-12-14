@@ -145,6 +145,8 @@ export interface LaunchOptions {
   /** Worker name: a built-in or one from the config file. */
   worker: string;
   task: string;
+  /** The file the task was read from. */
+  brief?: string;
   workdir: string;
   model?: string;
   effort?: string;

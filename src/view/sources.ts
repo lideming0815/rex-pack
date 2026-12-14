@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { readEvents } from "../host/eventlog.ts";
 import * as pane from "../host/render.ts";
 import { hostDirectory, hostLiveness, readTurnInput, snapshotPath, viewSources } from "../host/state.ts";
-import { briefPath, reportPath, screenPath } from "../jobfiles.ts";
+import { briefPath, instructionPath, reportPath, screenPath } from "../jobfiles.ts";
 import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { Approvals } from "../protocol/common.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
@@ -186,9 +186,12 @@ export class JobReader {
   /** Each turn's instruction in order: the brief's task, then what was sent after it. */
   tasks(job: Job): { turn: number; text: string }[] {
     const hostDir = hostDirOf(this.stateDir, job);
-    const turns = Array.from({ length: hostDir ? (job.turn ?? 1) : 1 }, (_, index) => index + 1);
+    let count = hostDir ? (job.turn ?? 1) : 1;
+    while (!hostDir && fs.existsSync(instructionPath(job, count))) count++;
+    const turns = Array.from({ length: count }, (_, index) => index + 1);
     return turns.flatMap((turn) => {
-      const text = (hostDir && readTurnInput(hostDir, turn)) ?? (turn === 1 ? read(briefPath(job)) : null);
+      const sent = hostDir ? readTurnInput(hostDir, turn) : turn > 1 ? read(instructionPath(job, turn - 1)) : null;
+      const text = sent ?? (turn === 1 ? read(briefPath(job)) : null);
       return text === null ? [] : [{ turn, text: briefTask(text).task }];
     });
   }
@@ -243,7 +246,12 @@ const PREVIEW_BYTES = 64 * 1024;
 const MAX_FILES = 500;
 const MAX_BYTES = 2 * 1024 * 1024;
 /** Files under the folders `patterns` name below `main`, for the folders that mention one of `jobIds`. */
-export function scanMaterials(main: string, patterns: string[], jobIds: string[]): Material[] {
+export function scanMaterials(
+  main: string,
+  patterns: string[],
+  jobIds: string[],
+  briefs: Map<unknown, unknown> = new Map(),
+): Material[] {
   // ponytail: every file is read on each scan, fine for a few hundred notes; cache by mtime past that.
   const found: Material[] = [];
   const folders = new Set(patterns.flatMap((pattern) => attempt(() => fs.globSync(pattern, { cwd: main })) ?? []));
@@ -259,7 +267,8 @@ export function scanMaterials(main: string, patterns: string[], jobIds: string[]
       const path = join(entry.parentPath, entry.name);
       const small = (fs.statSync(path, { throwIfNoEntry: false })?.size ?? MAX_BYTES + 1) <= MAX_BYTES;
       const text = small ? (read(path) ?? "") : "";
-      return { path, folder, file: relative(dir, path), jobs: jobIds.filter((id) => text.includes(id)) };
+      const jobs = jobIds.filter((id) => briefs.get(id) === path || text.includes(id));
+      return { path, folder, file: relative(dir, path), jobs };
     });
     if (materials.some((material) => material.jobs.length > 0)) found.push(...materials);
   }

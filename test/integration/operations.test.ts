@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -361,6 +362,95 @@ test("a finished round's report stays what it was when the pane goes on", async 
   restore();
   assert.equal(readFileSync(report, "utf8"), "FRESH\n", "a refused send puts an old report over a newer one");
   await w.ok(["cancel", job.id], as);
+});
+
+test("a pane reads a long follow-up from a file, and every follow-up it took is kept", async (t) => {
+  const w = world(t);
+  // This one answers a follow-up with what it read in the file it was told to read.
+  const reads = `const file = / do what it says: (\\S+)/.exec(buffer)?.[1];
+  const answer = file ? require("node:fs").readFileSync(file, "utf8") : `;
+  writeFileSync(
+    join(w.root, "pane.cjs"),
+    PANE_WORKER.replace("const answer = ", () => reads),
+  );
+  w.script("fake-pi", `exec "${process.execPath}" "${join(w.root, "pane.cjs")}" "$@"`);
+  const workers = { pi: { command: join(w.root, "bin", "fake-pi") } };
+  writeFileSync(join(w.root, "config.json"), JSON.stringify({ workers }));
+  const as = { REX_BLOCK: w.parent.blockId };
+  const job = JSON.parse(await w.ok(["launch", "-w", "pi", "-t", "x"], as));
+  const round = async (text: string) => {
+    await w.ok(["wait", job.id, "--timeout", "20s"], as);
+    await w.ok(["send", job.id, text], as);
+    await w.ok(["wait", job.id, "--timeout", "20s"], as);
+    return w.ok(["result", job.id, "--keep"], as);
+  };
+  const lines = `fix:\n- one\n\n- two ${"长".repeat(800)}\n`;
+  const long = "word ".repeat(200).trim();
+  assert.equal(await round("more"), "answer to more\n");
+  assert.equal(await round(lines), `${lines}\n`);
+  assert.equal(await round(long), `${long}\n`);
+  assert.equal(await round("/compact\nkeep names"), "answer to /compact keep names\n", "a command must be typed");
+  assert.equal((await w.cli(["send", job.id, "!not-a-prompt"], as)).code, 2);
+  // The screen still shows earlier prompts: one that never reaches the input box is not taken for sent.
+  const deaf = join(w.root, "deaf");
+  mkdirSync(deaf);
+  const drop = `[ "$1" = send ] && { cat >/dev/null; exit 0; }`;
+  writeFileSync(join(deaf, "rex"), `#!/bin/sh\n${drop}\nexec '${w.rex.rexBin}' "$@"\n`, { mode: 0o755 });
+  const lost = await w.cli(["send", job.id, "a\nb"], { ...as, PATH: `${deaf}:${w.env.PATH}` });
+  assert.match(lost.err, /it was not submitted/);
+  // Nor is one that could not be written whole kept.
+  const save = `import { saveInstruction } from "${join(process.cwd(), "src", "jobfiles.ts")}";
+    saveInstruction({ job_dir: "${job.job_dir}" }, "x\\n".repeat(9_000));`;
+  const limited = `ulimit -f 8; trap "" XFSZ; exec "$@"`;
+  const node = [process.execPath, "--experimental-strip-types", "--input-type=module", "-e", save];
+  const cut = spawnSync("sh", ["-c", limited, "sh", ...node], { encoding: "utf8" });
+  assert.match(cut.stderr, /EFBIG/);
+  const kept = readdirSync(job.job_dir).filter((name) => name.startsWith("instruction-"));
+  assert.deepEqual(
+    kept.sort(),
+    [1, 2, 3, 4].map((n) => `instruction-${n}.md`),
+  );
+  assert.equal(readFileSync(join(job.job_dir, "instruction-2.md"), "utf8"), lines);
+  const tasks = new JobReader(w.state, w.home).tasks(w.database().get(job.id));
+  assert.deepEqual(
+    tasks.map(({ turn, text }) => [turn, text.trim()]),
+    ["x", "more", lines, long, "/compact\nkeep names"].map((text, index) => [index + 1, text.trim()]),
+  );
+  for (let n = 5; n <= 25; n++) writeFileSync(join(job.job_dir, `instruction-${n}.md`), `more ${n}`);
+  assert.equal(new JobReader(w.state, w.home).tasks(w.database().get(job.id)).at(-1)?.text, "more 25");
+  await w.ok(["cancel", job.id], as);
+});
+
+test("a launch logs the file its task came from, and the panel finds the notes beside it", async (t) => {
+  const w = world(t);
+  const as = { REX_BLOCK: w.parent.blockId };
+  const batch = join(w.repo, "notes", "one");
+  mkdirSync(batch, { recursive: true });
+  for (const [name, text] of Object.entries({ "brief.md": "do it", "goals.md": "goals" }))
+    writeFileSync(join(batch, name), text);
+  // The file is named through a link: what it was read from is logged, not the namesake beside the link.
+  const other = join(w.repo, "notes", "two");
+  mkdirSync(join(batch, "dir"));
+  mkdirSync(other);
+  writeFileSync(join(other, "brief.md"), "another");
+  symlinkSync(join(batch, "dir"), join(other, "link"));
+  const launched = await w.ok(["launch", "-w", "claude", "--trust", "-f", "notes/two/link/../brief.md"], as);
+  const job = JSON.parse(launched);
+  assert.equal((await w.log(["--job", job.id]))[0]?.detail.brief, join(batch, "brief.md"));
+  const typed = JSON.parse(await w.ok(["launch", "-w", "claude", "--trust", "-t", "do it"], as));
+  assert.equal((await w.log(["--job", typed.id]))[0]?.detail.brief, null);
+  const reader = new JobReader(w.state, w.home);
+  const scope = async () => ({ session: "", blocks: new Set([w.parent.blockId]) });
+  const loader = new Loader({ store: w.database(), reader, env: w.env, scope, materials: ["notes/*"] });
+  await loader.remote();
+  const found = (await loader.local()).flatMap((group) => group.materials);
+  assert.deepEqual(
+    found.map(({ file, jobs }) => [file, jobs]),
+    [
+      ["brief.md", [job.id]],
+      ["goals.md", []],
+    ],
+  );
 });
 
 test("a launch refused for its sign-in says so, and how to sign in", async (t) => {
