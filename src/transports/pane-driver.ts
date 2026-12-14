@@ -217,11 +217,13 @@ export async function send(
     return at;
   }
   await rex.type(block, flat);
-  const probe = squeeze(flat).slice(-20);
+  // A narrow pane breaks a long word or path across lines. A short prompt gets no such leeway: more could pass for it.
+  const end = [...squeeze(flat)].slice(-20).map((c) => (c === " " ? "\\s" : c.replace(/\W/, "\\$&")));
+  const typed = new RegExp(end.join(end.length < 20 ? "" : "\\n?"));
   for (let i = 0; i < 8; i++) {
     await clock.sleep(400);
-    const screen = squeeze(await rex.screen(block));
-    if (!screen.includes(probe) && !/\[Pasted (Content|text)/.test(screen)) continue;
+    const screen = (await rex.screen(block)).replace(/\s+/g, (gap) => (gap.includes("\n") ? "\n" : " "));
+    if (!typed.test(screen) && !/\[Pasted\s(Content|text)/.test(screen)) continue;
     const at = await submit(guard, clock, () => rex.key(block, "enter"));
     if (at === null) throw new PromptStopped("the job was stopped while its prompt was typed, so it was not submitted");
     return at;

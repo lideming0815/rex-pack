@@ -378,9 +378,14 @@ test("a pane reads a long follow-up from a file, and every follow-up it took is 
   writeFileSync(join(w.root, "config.json"), JSON.stringify({ workers }));
   const as = { REX_BLOCK: w.parent.blockId };
   const job = JSON.parse(await w.ok(["launch", "-w", "pi", "-t", "x"], as));
+  // A narrow pane breaks the file's path across lines.
+  const narrow = join(w.root, "narrow");
+  mkdirSync(narrow);
+  const fold = `[ "$1" = capture ] && { '${w.rex.rexBin}' "$@" | fold -w 9; exit; }`;
+  writeFileSync(join(narrow, "rex"), `#!/bin/sh\n${fold}\nexec '${w.rex.rexBin}' "$@"\n`, { mode: 0o755 });
   const round = async (text: string) => {
     await w.ok(["wait", job.id, "--timeout", "20s"], as);
-    await w.ok(["send", job.id, text], as);
+    await w.ok(["send", job.id, text], { ...as, ...(text.length > 20 && { PATH: `${narrow}:${w.env.PATH}` }) });
     await w.ok(["wait", job.id, "--timeout", "20s"], as);
     return w.ok(["result", job.id, "--keep"], as);
   };
@@ -396,8 +401,10 @@ test("a pane reads a long follow-up from a file, and every follow-up it took is 
   mkdirSync(deaf);
   const drop = `[ "$1" = send ] && { cat >/dev/null; exit 0; }`;
   writeFileSync(join(deaf, "rex"), `#!/bin/sh\n${drop}\nexec '${w.rex.rexBin}' "$@"\n`, { mode: 0o755 });
-  const lost = await w.cli(["send", job.id, "a\nb"], { ...as, PATH: `${deaf}:${w.env.PATH}` });
-  assert.match(lost.err, /it was not submitted/);
+  for (const text of ["a\nb", "keepnames"]) {
+    const lost = await w.cli(["send", job.id, text], { ...as, PATH: `${deaf}:${w.env.PATH}` });
+    assert.match(lost.err, /it was not submitted/, `${text}: "keep names" is not it`);
+  }
   // Nor is one that could not be written whole kept.
   const save = `import { saveInstruction } from "${join(process.cwd(), "src", "jobfiles.ts")}";
     saveInstruction({ job_dir: "${job.job_dir}" }, "x\\n".repeat(9_000));`;
