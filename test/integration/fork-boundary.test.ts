@@ -25,14 +25,19 @@ function listed(title: string): string[] {
 const under = (paths: string[], file: string) =>
   paths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path));
 
-test("FORK.md lists exactly the upstream files this fork changes or leaves out", (t) => {
-  if (tried("rev-parse", "--is-inside-work-tree") !== "true") return t.skip("not a Git checkout");
+/** The upstream commit last merged, so an upstream branch that has moved on is not our change. */
+function mergedUpstream(): string | null {
+  if (tried("rev-parse", "--is-inside-work-tree") !== "true") return null;
   const upstream = ["upstream", "origin/upstream"].find((ref) =>
     tried("rev-parse", "--verify", "--quiet", `${ref}^{commit}`),
   );
   assert.ok(upstream, "no upstream branch here; run: git fetch origin upstream:upstream");
-  // Since the upstream commit last merged, so an upstream branch that has moved on is not our change.
-  const base = git("merge-base", "HEAD", upstream).trim();
+  return git("merge-base", "HEAD", upstream).trim();
+}
+
+test("FORK.md lists exactly the upstream files this fork changes or leaves out", (t) => {
+  const base = mergedUpstream();
+  if (!base) return t.skip("not a Git checkout");
   const changes = lines(git("diff", "--name-status", "--no-renames", base)).map(
     (line) => line.split("\t") as [string, string],
   );
@@ -62,5 +67,20 @@ test("FORK.md lists exactly the upstream files this fork changes or leaves out",
     leftOut.filter((path) => lines(git("ls-files", "--", path)).length > 0),
     [],
     "left-out paths that are back",
+  );
+});
+
+test("the version names the upstream commit last merged", (t) => {
+  const base = mergedUpstream();
+  if (!base) return t.skip("not a Git checkout");
+  type Versioned = { version: string; packages?: Record<string, { version: string }> };
+  const here = (file: string) =>
+    JSON.parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")) as Versioned;
+  const theirs = (JSON.parse(git("show", `${base}:package.json`)) as Versioned).version;
+  const lock = here("package-lock.json");
+  const version = `${theirs}+ledger.${base.slice(0, 7)}`;
+  assert.deepEqual(
+    [here("package.json").version, lock.version, lock.packages?.[""]?.version],
+    [version, version, version],
   );
 });
