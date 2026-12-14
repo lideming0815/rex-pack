@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // rex-pack CLI: launch workers, wait for them, read their results. Output is JSON unless noted.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { z } from "zod";
@@ -244,7 +244,8 @@ const LAUNCH = {
 function launchOptions(v: Parsed<typeof LAUNCH>["values"]): ops.LaunchOptions {
   const worker = v.worker ?? v.provider;
   if (!worker) throw new Error("launch needs -w WORKER (see `rex-pack workers`)");
-  const task = v.task ?? (v["task-file"] ? readFileSync(v["task-file"], "utf8") : undefined);
+  const file = v.task === undefined ? v["task-file"] : undefined;
+  const task = v.task ?? (file ? readFileSync(file, "utf8") : undefined);
   if (!task) throw new Error("launch needs -t TASK or -f TASK_FILE");
   const approvals = Approvals.optional().safeParse(v.approvals);
   if (!approvals.success) throw new Error(`--approvals must be ${Approvals.options.join(", ")}`);
@@ -258,6 +259,7 @@ function launchOptions(v: Parsed<typeof LAUNCH>["values"]): ops.LaunchOptions {
     worker,
     workdir: v.dir ?? process.cwd(),
     task,
+    ...(file && existsSync(file) ? { brief: realpathSync(file) } : {}),
     ...(v.model ? { model: v.model } : {}),
     ...(v.effort !== undefined ? { effort: v.effort } : {}),
     ...(v.speed !== undefined ? { speed: v.speed } : {}),

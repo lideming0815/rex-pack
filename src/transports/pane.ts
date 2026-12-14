@@ -5,7 +5,6 @@ import { LegacyHostError } from "../host/state.ts";
 import {
   briefPath,
   keepReport,
-  readPrompt,
   reportPath,
   resultPath,
   saveInstruction,
@@ -133,7 +132,7 @@ export class PaneTransport {
   }
 
   prompt(job: Job): string {
-    return readPrompt(briefPath(job));
+    return `Read ${briefPath(job)} and do what it says.`;
   }
 
   reconcile(_ctx: Ctx, job: Job): Job {

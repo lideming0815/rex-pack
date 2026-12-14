@@ -13,7 +13,13 @@ interface RoundStart {
 
 /** SAFETY: what each operation adds to its row. Never a task, an answer, a setting's value or a command line. */
 interface Details {
-  "job.launch": { worker: string; pane: string | null; worktree: boolean; base: string | null } & RoundStart;
+  "job.launch": {
+    worker: string;
+    pane: string | null;
+    worktree: boolean;
+    base: string | null;
+    brief: string | null;
+  } & RoundStart;
   "job.send": { turn: number | null; steered: boolean } & RoundStart;
   "job.respond": { request: string; kind: "approve" | "deny" | "answer" };
   "job.resume": { action: string };

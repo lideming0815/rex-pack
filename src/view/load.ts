@@ -95,8 +95,10 @@ export class Loader {
     };
     await Promise.all(Array.from({ length: Math.min(LOOKUPS_AT_ONCE, queue.length) }, worker));
     const jobIds = groups.flatMap((group) => group.rows.map((row) => row.job.id));
+    const log = this.deps.store.operations?.() ?? [];
+    const briefs = new Map(log.flatMap((row) => (row.detail.brief ? [[row.job_id, row.detail.brief]] : [])));
     for (const main of new Set(groups.map((group) => group.checkout.main))) {
-      this.materials.set(main, scanMaterials(main, this.deps.materials, jobIds));
+      this.materials.set(main, scanMaterials(main, this.deps.materials, jobIds, briefs));
     }
     this.checkedAt = Date.now();
   }

@@ -148,7 +148,8 @@ async function launchCollecting(
   const launched = (job: Job, outcome: "ok" | "failed") => {
     const { command_id, block_id: pane, base_commit: base } = job;
     const worktree = job.worktree_root !== null;
-    const detail = { worker: job.worker_name ?? job.provider, pane, worktree, base, command_id, ...before };
+    const worker = job.worker_name ?? job.provider;
+    const detail = { worker, pane, worktree, base, brief: opts.brief ?? null, command_id, ...before };
     log.end(outcome, detail, { ...jobFields(job), owner_pane: job.worker_parent });
   };
   try {
