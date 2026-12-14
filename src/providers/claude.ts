@@ -562,9 +562,14 @@ export class ClaudeSession implements P.ProviderSession {
       if (this.fast && typeof speed === "string" && speed) turn.usageSpeeds.add(speed);
     }
     for (const block of content) {
-      const child = frame.parent_tool_use_id === null ? {} : ({ child: true } as const);
-      if (block.type === "text") this.hooks.emit({ type: "message", nativeTurnId, text: block.text, ...child });
+      const from = frame.parent_tool_use_id === null ? {} : ({ fromSubagent: true } as const);
+      if (block.type === "text") this.hooks.emit({ type: "message", nativeTurnId, text: block.text, ...from });
       if (block.type !== "tool_use") continue;
+      // A wake that does nothing, such as a second notice of one subagent's end, leaves the reply standing.
+      if (turn.replied && frame.parent_tool_use_id === null) {
+        turn.replied = false;
+        this.hooks.emit({ type: "turn.continued", nativeTurnId });
+      }
       const meta = frames.claudeToolMeta(block.name, block.input);
       this.tools.set(block.id, meta);
       const started = { nativeTurnId, id: block.id, title: meta.title, status: "started" } as const;
@@ -631,12 +636,11 @@ export class ClaudeSession implements P.ProviderSession {
   private finishSuccess(turn: Turn, frame: Result): void {
     const resultSpeed = asRecord(frame.usage)?.speed;
     if (this.fast && typeof resultSpeed === "string" && resultSpeed) turn.usageSpeeds.add(resultSpeed);
-    if (this.outstanding(turn).length > 0) {
-      turn.deferred = frame;
-      return;
-    }
     turn.deferred = frame;
-    if (!this.background.hold((left) => this.complete(turn, frame, left))) this.complete(turn, frame, []);
+    turn.replied = true;
+    if (this.outstanding(turn).length > 0) return;
+    const done = (left: BackgroundTask[] = []) => this.complete(turn, frame, left);
+    if (!this.background.hold(this.hooks, turn.id, done)) done();
   }
   private complete(turn: Turn, frame: Result, left: BackgroundTask[]): void {
     if (this.active !== turn) return;

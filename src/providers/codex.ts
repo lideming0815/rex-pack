@@ -490,7 +490,7 @@ class CodexSession implements Session.ProviderSession {
   private completeTurn(nativeTurnId: string, value: unknown): void {
     const { turn } = completedSchema.parse(value);
     const done = (left?: BackgroundTask[]) => this.finishTurn(nativeTurnId, turn, left);
-    if (turn.status !== "completed" || !this.background.hold(done)) done();
+    if (turn.status !== "completed" || !this.background.hold(this.hooks, nativeTurnId, done)) done();
   }
   private finishTurn(nativeTurnId: string, turn: Omit<Completed, "id">, left: BackgroundTask[] = []): void {
     if (this.activeTurn !== nativeTurnId) return;

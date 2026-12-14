@@ -42,12 +42,14 @@ and muse do it natively. rex-pack ships a small extension that adds it to Pi.
 3. **Work.** The worker reads the brief and does the task. You can watch it in its pane.
    A turn is over once its main agent has replied and the background commands and subagents it
    started have ended too. A command that never ends, such as a dev server, holds the turn for at
-   most 10 minutes; the report then names it.
+   most 10 minutes; the report then names it. If the host dies while a turn waits like this,
+   `rex-pack resume` has the agent finish the task instead of taking its interim reply.
 4. **Wait.** `rex-pack wait` returns when every job is settled. It exits `0` when all are done,
    `10` if one needs you, `11` if one failed, `12` if one is waiting out a usage limit, or `124`
    if one is still working. It returns as soon as any job is blocked or waiting.
 5. **Report.** rex-pack saves the worker's last reply as `result.md`, and `rex-pack result` prints
-   it. Claude Code, Codex, and agy in pane mode write that file themselves, because rex-pack can't
+   it. If background work woke the agent and it went on working, only what it says afterwards counts;
+   when it says nothing, the turn is `no_result`. Claude Code, Codex, and agy in pane mode write that file themselves, because rex-pack can't
    read their replies there. For structured workers, the first line,
    `Model: …`, comes from the agent itself, so it names the model that actually ran.
 6. **Close.** `result` and `run` close the worker's pane once the report is read. Pass `--keep` to

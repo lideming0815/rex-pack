@@ -19,7 +19,8 @@ export const questionRule = (job: Pick<Job, "transport">): string =>
 
 const REPLY_REPORT = `Your last reply goes back to the requesting agent word for word, and nothing else you write does. Make it
 your complete final report, also if you cannot finish: the answer or summary of what you did, what you
-checked and how it came out, and anything left unresolved. rex-pack saves it; you need no report file.`;
+checked and how it came out, and anything left unresolved. rex-pack saves it; you need no report file. If
+background work wakes you after that reply, your next reply replaces it, so make it complete again.`;
 
 const fileReport = (
   job: JobDir,

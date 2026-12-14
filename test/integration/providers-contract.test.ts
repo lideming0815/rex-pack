@@ -1299,6 +1299,8 @@ test("codex: a turn ends once its subagent and command do, with the subagent's l
     state: "active",
     detail: "the main turn ended; waiting for background work: /root/bg; sleep 25",
   });
+  const waiting = h.events.find((e) => e.type === "turn.background");
+  assert.deepEqual(waiting, { type: "turn.background", nativeTurnId: id, waitingFor: "/root/bg; sleep 25" });
   await assert.rejects(h.session.steer!(id, "more", randomUUID()), SteerRefused);
   const end = await until(() => h.ended(id), "the turn's end");
   assert.equal(end.status, "completed");

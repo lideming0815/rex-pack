@@ -1065,6 +1065,42 @@ test("quiet probe: an active answer keeps a silent turn alive; a confirmed failu
   assert.ok(probe2!.seq < waiting!.seq);
 });
 
+test("a turn that waited for background work reports only what its agent said afterwards", async (t) => {
+  const waited = { messages: ["STARTED"], background: "npm test" };
+  const f = hostJob(t, { turns: [waited, { ...waited, report: "FINAL" }] });
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const silent = await f.wait(await f.send());
+  assert.deepEqual([silent.status, existsSync(join(f.jobDir, "result.md"))], ["no_result", false]);
+  assert.ok(f.screen().includes("Waiting for background work: npm test"), f.screen());
+  assert.equal((await f.wait(await f.send())).status, "done");
+  assert.equal(f.report(2), "FINAL");
+});
+
+test("resume: a host killed while its turn waited for background work has the agent finish, not its interim reply", async (t) => {
+  const f = hostJob(t, {
+    ...resumable,
+    turns: [{ messages: ["STARTED"], background: "npm test", ending: "hold" }],
+    inspectResult: { state: "completed", reply: "STARTED" },
+  });
+  assert.equal((await f.launch()).ok, true, f.screen());
+  const row = await f.send("the brief", "brief-1");
+  await until(() => (f.screen().includes("Waiting for background work") ? true : undefined));
+  await f.killHost();
+  const opened = (block: string) => {
+    f.job.block_id = block;
+  };
+  const plan = planOf(decide(f, row));
+  const outcome = await f.transport.takeover(f.job, plan, {
+    anchor: "parent",
+    split: "right",
+    timeoutMs: 8000,
+    opened,
+  });
+  assert.equal(outcome.ok, true, f.screen("pane-2"));
+  const ended = await until(() => ofType(f.events(), "turn.ended")[0]);
+  assert.deepEqual([ended.turn, ended.status, f.report(2)], [2, "completed", `resumed: ${RESUME_NUDGE}`]);
+});
+
 test("resume: a host killed mid-turn is replaced by epoch 2, which sends the resume nudge once and finishes", async (t) => {
   const f = hostJob(t, resumable);
   assert.equal((await f.launch()).ok, true, f.screen());

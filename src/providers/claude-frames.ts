@@ -345,6 +345,7 @@ export class Turn {
   rejectedResetAt?: number;
   model?: string;
   confirmed = false;
+  replied = false; // a success result came and Claude has used no tool since
   constructor(id: string) {
     [this.id, this.ids] = [id, new Set([id])];
   }

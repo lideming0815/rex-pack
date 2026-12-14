@@ -40,6 +40,7 @@ const InspectResult = z.strictObject({
   nativeTurnId: z.string().min(1).optional(),
   detail: z.string().optional(),
   failure: Failure.optional(),
+  reply: z.string().optional(),
 });
 
 const Step = z.strictObject({
@@ -48,6 +49,8 @@ const Step = z.strictObject({
   speedNote: z.string().nullable().optional(),
   delayMs: z.int().nonnegative().default(0),
   report: z.string().optional(),
+  // After the messages the turn waits for this background work, then the agent works again.
+  background: z.string().optional(),
   echo: z.boolean().optional(),
   deltas: z.array(z.string()).default([]),
   messages: z.array(z.string()).default([]),
@@ -204,6 +207,10 @@ export function fakeProvider(path: string, spec: HostSpec, hooks: SessionHooks):
       if (step?.echo) {
         hooks.emit({ type: "text.delta", nativeTurnId, text });
         hooks.emit({ type: "message", nativeTurnId, text });
+      }
+      if (step?.background) {
+        hooks.emit({ type: "turn.background", nativeTurnId, waitingFor: step.background });
+        if (step.ending !== "hold") hooks.emit({ type: "turn.continued", nativeTurnId });
       }
       let reply: (() => string) | undefined;
       if (step?.report !== undefined) {

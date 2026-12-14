@@ -127,8 +127,10 @@ export function sanitizeToolOptionalFields(fields: Partial<Record<ToolOptionalKe
 
 export type SessionEvent =
   | { type: "text.delta"; nativeTurnId: string; text: string }
-  // `child`: a subagent said it, so it is never the turn's reply.
-  | { type: "message"; nativeTurnId: string; text: string; child?: true }
+  | { type: "message"; nativeTurnId: string; text: string; fromSubagent?: true }
+  | { type: "turn.background"; nativeTurnId: string; waitingFor: string }
+  // The main agent works again in the same turn, so what it said before is not the turn's reply.
+  | { type: "turn.continued"; nativeTurnId: string }
   | ({
       type: "tool";
       nativeTurnId: string;

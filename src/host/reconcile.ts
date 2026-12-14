@@ -3,6 +3,7 @@ import type { HostSpec, LogEvent } from "../protocol/host.ts";
 import { type Failure, type ProviderSession, transportFailure } from "../protocol/session.ts";
 import { within } from "../sys/process.ts";
 import type { EventLog } from "./eventlog.ts";
+import { waitedFor } from "./reply.ts";
 import {
   type ActiveTurn,
   type Continuation,
@@ -173,12 +174,6 @@ export class Reconciler {
     );
   }
 
-  /** The last message the earlier host logged for this native turn. */
-  private lastLogged(nativeTurnId = this.r.nativeTurnId): string | undefined {
-    const last = this.prior.findLast((e) => e.type === "message" && e.nativeTurnId === nativeTurnId);
-    return last?.type === "message" ? last.text : undefined;
-  }
-
   private holdFor(why: string): void {
     this.settle("failed", { failure: heldFailure(why), held: true });
   }
@@ -269,8 +264,15 @@ export class Reconciler {
         host.notice(`Following turn ${source}, which the provider is still running.`);
         return host.refresh();
       }
-      case "completed":
-        return this.settle("completed", withReply(inspection.reply ?? this.lastLogged(inspection.nativeTurnId)));
+      case "completed": {
+        // The provider's history ends at the reply given before the wait, and the work died with the host.
+        const work = waitedFor(host.spec.hostDir, source);
+        if (work === null) return this.settle("completed", withReply(inspection.reply));
+        return this.send(
+          RESUME_NUDGE,
+          `turn ${source} still waited for background work (${work}) when the host stopped`,
+        );
+      }
       case "failed":
         if (inspection.failure && !inspection.failure.retryable)
           return this.settle("failed", { failure: inspection.failure });

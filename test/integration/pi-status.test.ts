@@ -70,7 +70,9 @@ test("pi: each finished turn's last reply is saved under its model before the st
   turn([text("cut off")], true);
   turn([{ role: "assistant", model: "m-1", content: [{ type: "toolCall" }] }]);
   write.mock.restore();
-  assert.deepEqual(seen, ["Model: m-1\n\nSTARTED\n", "Model: m-1\n\nFINAL\n", "Model: m-1\n\nFINAL\n"]);
+  // A turn cut off, or one that says nothing, leaves no report: the earlier reply is only an interim one.
+  assert.deepEqual(seen, ["Model: m-1\n\nSTARTED\n", "Model: m-1\n\nFINAL\n", "none"]);
+  assert.equal(readFileSync(join(dir, "interim.md"), "utf8"), "Model: m-1\n\nFINAL\n");
 });
 
 test("pi: its pane is told where to save the reply, with full access too", () => {

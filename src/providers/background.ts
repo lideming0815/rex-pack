@@ -1,3 +1,5 @@
+import type { SessionHooks } from "../protocol/session.ts";
+
 // A turn is over only when the work it left running is over too. Subagents always end, so they are waited
 // for without a limit. A command may never end (a dev server), so a finished turn waits only this long.
 const COMMAND_WAIT_MS = 10 * 60_000;
@@ -46,8 +48,10 @@ export class Background {
   }
 
   /** The main turn ended. False when it left nothing to wait for; else `finish` runs once the work is over. */
-  hold(finish: (left: BackgroundTask[]) => void): boolean {
+  hold(hooks: Pick<SessionHooks, "emit">, nativeTurnId: string, finish: (left: BackgroundTask[]) => void): boolean {
     if (this.tasks.size === 0 && !(this.used && this.wakeMs > 0)) return false;
+    const waitingFor = labels([...this.tasks.values()]);
+    if (this.tasks.size > 0) hooks.emit({ type: "turn.background", nativeTurnId, waitingFor });
     this.finish = finish;
     this.arm();
     return true;

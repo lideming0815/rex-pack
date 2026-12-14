@@ -18,6 +18,7 @@ import { type ControlServer, removeLiveFiles, serveControl, writeHostToken } fro
 import { dispatch } from "./dispatch.ts";
 import { EventLog, readEvents } from "./eventlog.ts";
 import { heldFailure, RECONCILING, Reconciler, replacementHold } from "./reconcile.ts";
+import { hear } from "./reply.ts";
 import { Requests } from "./requests.ts";
 import * as retry from "./retry.ts";
 import * as state from "./state.ts";
@@ -264,12 +265,11 @@ class Host {
     else if (event.type === "model") {
       [turn.model, this.sessionModel, this.runModel] = [event.model, event.model, event.model];
       this.show(this.log.append(event));
+    } else if (event.type === "message" || event.type === "turn.background" || event.type === "turn.continued") {
+      const said = hear(turn, event, this);
+      if (said) this.show(this.log.append({ ...said, text: this.requests.mask(said.text) }));
+      this.ui.syncLiveFooter();
     } else {
-      if (event.type === "message") {
-        const { child, ...said } = event;
-        if (!child && said.text.trim()) turn.reply = said.text;
-        event = { ...said, text: this.requests.mask(said.text) };
-      }
       this.show(this.log.append(event));
       this.ui.syncLiveFooter();
     }

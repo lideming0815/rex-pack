@@ -491,7 +491,12 @@ export class HostChannel {
     };
     if (status === "done") return { ...base, status, detail: "report saved" };
     if (status === "no_result") {
-      return { ...base, status, detail: "the turn ended without a last reply, so there is no report" };
+      return {
+        ...base,
+        status,
+        detail:
+          "the turn ended without a last reply, so there is no report; `rex-pack status JOB --events` shows what it said",
+      };
     }
     if (status === null) {
       return { ...base, status: job.status, detail: job.detail ?? "", failure: ended.failure! };

@@ -102,8 +102,28 @@ test("claude: a subagent's interim completion does not end the turn while its ow
   c.push(c.tasks(), init, c.say("FINAL"), handedBack);
   await sleep(120);
   assert.equal(c.ended()?.status, "completed");
-  const child = c.events.filter((e) => e.type === "message" && e.child);
+  const child = c.events.filter((e) => e.type === "message" && e.fromSubagent);
   assert.deepEqual(child.length, 1, "only the subagent's text is marked as a child's");
+});
+
+test("claude: working again withdraws its earlier reply; a wake that does nothing does not", async (t) => {
+  const c = await claude(t);
+  const use = { type: "tool_use", id: "t1", name: "Read", input: {} };
+  const read = { type: "assistant", parent_tool_use_id: null, message: { model: "m", content: [use] } };
+  c.push(init, c.tasks(sub), c.say("STARTED"), result({ user_message_uuids: [c.id] }));
+  await sleep(60);
+  c.push(c.tasks(), init, read, c.say("FINAL"), handedBack);
+  // The subagent's end is then announced a second time, and Claude has nothing to add.
+  c.push(init, woken);
+  await sleep(120);
+  const told = c.events.filter((e) => ["message", "turn.background", "turn.continued", "turn.ended"].includes(e.type));
+  assert.deepEqual(told, [
+    { type: "message", nativeTurnId: c.id, text: "STARTED" },
+    { type: "turn.background", nativeTurnId: c.id, waitingFor: "review" },
+    { type: "turn.continued", nativeTurnId: c.id },
+    { type: "message", nativeTurnId: c.id, text: "FINAL" },
+    { type: "turn.ended", nativeTurnId: c.id, status: "completed" },
+  ]);
 });
 
 test("claude: background work that ends without waking Claude still lets the turn end", async (t) => {
@@ -155,17 +175,19 @@ test("claude: a message sent while background work runs is answered before the t
   assert.equal(c.ended()?.status, "completed");
 });
 
+const hold = (b: Background, finish: (left: unknown[]) => void) => b.hold({ emit: () => undefined }, "t", finish);
+
 test("background: subagents are waited for without a limit, commands are not", async () => {
   const b = new Background(10, 40);
   let left: unknown[] | undefined;
   assert.equal(
-    b.hold(() => undefined),
+    hold(b, () => undefined),
     false,
     "nothing ran",
   );
   b.set([agent, server]);
   assert.equal(
-    b.hold((tasks) => (left = tasks)),
+    hold(b, (tasks) => (left = tasks)),
     true,
   );
   await sleep(100);

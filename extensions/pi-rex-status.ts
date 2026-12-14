@@ -1,10 +1,12 @@
 // Pi extension: report Pi's state to the terminal with the Program Status Protocol (OSC 7501), so
 // Rex (and rex-pack, through Rex) can tell when a Pi worker is working, waiting on a person, or done.
-// It also saves each finished turn's last reply to the file --rex-pack-report names: the job's report.
+// It also saves each finished turn's last reply to the file --rex-pack-report names: the job's report. A turn
+// that ends without one moves the earlier reply to interim.md beside it, so it can't pass for the report.
 // rex-pack loads it with `--extension` for every pi worker; it does nothing outside the TUI.
 // Protocol: https://www.superlogical.com/rex/docs/build/program-status
 
-import { renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 type Handler = (event: any, ctx: any) => unknown;
 interface PiApi {
@@ -51,9 +53,11 @@ export default function (pi: PiApi) {
   pi.on("agent_settled", (e) => {
     const path = pi.getFlag?.(FLAG);
     // Before the status: rex-pack reads the report as soon as Pi says done.
-    if (reply && !e?.aborted && typeof path === "string" && path) {
-      writeFileSync(`${path}.tmp`, reply, { mode: 0o600 });
-      renameSync(`${path}.tmp`, path);
+    if (typeof path === "string" && path) {
+      if (reply && !e?.aborted) {
+        writeFileSync(`${path}.tmp`, reply, { mode: 0o600 });
+        renameSync(`${path}.tmp`, path);
+      } else if (existsSync(path)) renameSync(path, join(dirname(path), "interim.md"));
     }
     report((resting = e?.aborted ? "idle" : "done"));
   });
