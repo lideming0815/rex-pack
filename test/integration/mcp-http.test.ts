@@ -57,7 +57,7 @@ const textOf = (r: Reply) => r.content.map((c) => c.text ?? "").join("\n");
 // the bearer token reached its environment.
 const PANE_WORKER = `
 const { spawnSync } = require("node:child_process");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { writeFileSync } = require("node:fs");
 const status = (state) => spawnSync("rex", ["fake", "set-status", "-b", process.env.REX_BLOCK], {
   input: JSON.stringify([{ app: "pane-worker", state, updated_at: new Date().toISOString() }]),
 });
@@ -70,7 +70,7 @@ process.stdin.on("data", (chunk) => {
   if (!brief || !buffer.includes("\\n")) return;
   buffer = "";
   status("working");
-  const target = /\\/\\S*\\/result\\.md/.exec(readFileSync(brief, "utf8"))[0];
+  const target = process.argv[process.argv.indexOf("--rex-pack-report") + 1];
   const seen = ["REX_PACK_MCP_TOKEN", "REX_PACK_MCP_TOKEN_FILE"].map((k) => (k in process.env ? "present" : "absent"));
   writeFileSync(target, "PANE REPORT token " + seen.join(" file ") + "\\n");
   setTimeout(() => status("idle"), 50);

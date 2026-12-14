@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { HostSpec } from "../protocol/host.ts";
 import type * as Session from "../protocol/session.ts";
 import { Failure, STEER_DEADLINE_MS, SteerRefused, sanitizeToolOptionalFields } from "../protocol/session.ts";
 import { UNSAFE_NAME_RE } from "../ui/format.ts";
+import type { BackgroundTask } from "./background.ts";
+import { accountSchema, codexAccountFingerprint } from "./codex-auth.ts";
+import { CodexBackground } from "./codex-background.ts";
 import { codexPolicy } from "./codex-policy.ts";
 import { type ApprovalMethod, isApprovalMethod, mcpElicitation, planRequest, raiseAsync } from "./codex-requests.ts";
 import { classifyCodexError } from "./errors.ts";
@@ -18,19 +20,7 @@ const text = z.string();
 const optionalText = text.nullish();
 const object = z.record(text, z.unknown());
 const id = text.min(1);
-const account = z.object({ type: id, planType: optionalText, email: optionalText }).nullable();
-const routing = z.object({ chatgptAccountId: z.unknown().optional() }).nullish();
-const accountSchema = z.object({ account, requiresOpenaiAuth: z.boolean(), workspaceRouting: routing });
 
-/** A private, stable digest of the signed-in account and workspace. Null when Codex reports too little. */
-function codexAccountFingerprint(read: z.infer<typeof accountSchema>): string | null {
-  const routed = read.workspaceRouting?.chatgptAccountId;
-  const chatgptAccountId = typeof routed === "string" && routed !== "" ? routed : null;
-  const email = read.account?.email || null;
-  if (chatgptAccountId === null && email === null) return null;
-  const parts = ["codex", read.account?.type ?? null, read.account?.planType ?? null, email, chatgptAccountId];
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-}
 const sandbox = z.looseObject({ type: id, networkAccess: z.boolean().optional() });
 const settings = { approvalPolicy: z.union([text, object]), approvalsReviewer: id, reasoningEffort: optionalText };
 const threadFields = { thread: z.object({ id }), model: id, modelProvider: id, cwd: optionalText, sandbox };
@@ -43,6 +33,7 @@ type Catalog = z.infer<typeof catalogEntry>[];
 const modelListSchema = z.object({ data: z.array(catalogEntry), nextCursor: id.nullish() });
 const turnStatus = z.enum(["completed", "interrupted", "failed"]);
 const completedSchema = z.object({ threadId: id, turn: z.object({ id, status: turnStatus, error: object.nullish() }) });
+type Completed = z.infer<typeof completedSchema>["turn"];
 const readTurn = z.looseObject({ id, status: text, error: object.nullish() });
 const readThread = z.looseObject({ model: optionalText, turns: z.array(readTurn).nullish() });
 const threadReadSchema = z.object({ thread: readThread });
@@ -105,6 +96,7 @@ class CodexSession implements Session.ProviderSession {
   private resumedHistory: z.infer<typeof resumeHistorySchema> | undefined;
   private terminal: Promise<void> | undefined;
   private readonly filePaths = new Map<string, string[]>();
+  private readonly background = new CodexBackground();
   private readonly requestedSpeed: string | null;
   private currentServiceTier: string | null = null;
   private turnServiceTier: string | null = null;
@@ -245,6 +237,7 @@ class CodexSession implements Session.ProviderSession {
   async steer(nativeTurnId: string, input: string, _commandId: string): Promise<void> {
     if (!this.isUsable() || this.starting || this.terminal || this.activeTurn !== nativeTurnId)
       throw new SteerRefused("Codex turn is not running; send again to start a new turn");
+    if (this.background.holding) throw new SteerRefused("Codex only has background work left; send once it ends");
     const params = { threadId: this.threadId, expectedTurnId: nativeTurnId, input: inputOf(input) };
     const steered = this.call(z.object({ turnId: id }), "turn/steer", params, STEER_DEADLINE_MS);
     const { turnId } = await steered.catch((error) => Promise.reject(refusal(error)));
@@ -253,6 +246,7 @@ class CodexSession implements Session.ProviderSession {
   async interrupt(): Promise<void> {
     await this.starting?.catch(() => undefined);
     if (!this.activeTurn || !this.proc?.usable) return;
+    if (this.background.holding) return this.finishTurn(this.activeTurn, { status: "interrupted" });
     const params = { threadId: this.threadId, turnId: this.activeTurn };
     await this.proc.rpc.call("turn/interrupt", params, 4_000).catch(rethrow);
   }
@@ -269,6 +263,7 @@ class CodexSession implements Session.ProviderSession {
   }
   async probeTurn(nativeTurnId: string): Promise<Session.TurnProbeResult> {
     if (!this.isUsable()) return { state: "failed", detail: `${LABEL} is not running`, failure: notRunning() };
+    if (this.background.holding) return { state: "active", detail: this.background.detail };
     const params = { threadId: this.threadId, includeTurns: true };
     const read = await this.call(threadReadSchema, "thread/read", params, PROBE_TIMEOUT_MS).catch(unreadable);
     if (typeof read === "string") return { state: "unknown", detail: read };
@@ -306,7 +301,8 @@ class CodexSession implements Session.ProviderSession {
       return { state: "not_found", detail: "Codex thread history has no turn for this input" };
     if (!turn) return { state: "unknown", detail: "Codex thread history could not be read in full" };
     const ids = { nativeTurnId: turn.id };
-    if (turn.status === "completed") return { state: "completed", ...ids };
+    const reply = str(turn.items?.findLast((item) => item.type === "agentMessage")?.text);
+    if (turn.status === "completed") return { state: "completed", ...ids, ...(reply ? { reply } : {}) };
     if (turn.status === "interrupted") return { state: "interrupted", ...ids, detail: said("was interrupted") };
     if (turn.status !== "failed")
       return { state: "unknown", ...ids, detail: `Codex reports turn status ${turn.status}` };
@@ -383,6 +379,7 @@ class CodexSession implements Session.ProviderSession {
   private endTurn(): void {
     this.activeTurn = undefined;
     this.filePaths.clear();
+    this.background.close();
   }
   async verifyIdentity() {
     if (!this.isUsable()) throw notRunning();
@@ -476,6 +473,7 @@ class CodexSession implements Session.ProviderSession {
     if (method === "thread/settings/updated") this.applySettings(value);
     const p = object.safeParse(value).data ?? {};
     const nativeTurnId = this.activeTurn;
+    if (nativeTurnId) this.background.track(this.threadId, method, p);
     if (!nativeTurnId || p.threadId !== this.threadId) return;
     if (method === "turn/completed" && asRecord(p.turn)?.id === nativeTurnId) this.completeTurn(nativeTurnId, value);
     if (p.turnId !== nativeTurnId) return;
@@ -491,15 +489,21 @@ class CodexSession implements Session.ProviderSession {
   }
   private completeTurn(nativeTurnId: string, value: unknown): void {
     const { turn } = completedSchema.parse(value);
-    this.endTurn();
+    const done = (left?: BackgroundTask[]) => this.finishTurn(nativeTurnId, turn, left);
+    if (turn.status !== "completed" || !this.background.hold(done)) done();
+  }
+  private finishTurn(nativeTurnId: string, turn: Omit<Completed, "id">, left: BackgroundTask[] = []): void {
+    if (this.activeTurn !== nativeTurnId) return;
     const tier = this.turnServiceTier;
     const unconfirmed = { speed: null, speedNote: "Codex did not confirm the service tier" };
     const speed = tier !== null ? { speed: tier } : this.requestedSpeed !== null ? unconfirmed : {};
-    if (turn.status !== "failed") this.hooks.emit({ type: "turn.ended", nativeTurnId, status: turn.status, ...speed });
+    const facts = { ...speed, ...this.background.appendix(left) };
+    this.endTurn();
+    if (turn.status !== "failed") this.hooks.emit({ type: "turn.ended", nativeTurnId, status: turn.status, ...facts });
     else
       this.terminal = this.failure(turn.error).then((failure) => {
         this.terminal = undefined;
-        this.hooks.emit({ type: "turn.ended", nativeTurnId, status: "failed", failure, ...speed });
+        this.hooks.emit({ type: "turn.ended", nativeTurnId, status: "failed", failure, ...facts });
       });
   }
   private emitItem(nativeTurnId: string, started: boolean, item: ToolItem): void {

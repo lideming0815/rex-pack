@@ -186,6 +186,33 @@ for await (const line of lines) {
             }),
           );
           break;
+        // The order Codex 0.177 sends: the subagent and the command outlive the main turn, and Codex takes no
+        // turn of its own once they end.
+        case "background": {
+          const child = { threadId: "child-thread", turnId: "child-1" };
+          const activity = (kind: string, itemId: string) => ({
+            ...context,
+            item: { type: "subAgentActivity", id: itemId, kind, agentThreadId: "child-thread", agentPath: "/root/bg" },
+          });
+          const command = { type: "commandExecution", id: "cmd", command: "sleep 25", commandActions: [] };
+          write(
+            started,
+            notify("item/started", activity("started", "spawn")),
+            notify("item/completed", activity("started", "spawn")),
+            notify("item/started", { ...context, item: { ...command, status: "inProgress" } }),
+            notify("item/completed", { ...context, item: { type: "agentMessage", id: "msg", text: "STARTED" } }),
+            completion(turnId),
+          );
+          setTimeout(() => {
+            write(
+              notify("item/completed", { ...context, item: { ...command, status: "completed", exitCode: 0 } }),
+              notify("item/completed", { ...child, item: { type: "agentMessage", id: "c1", text: "BG_FINISHED" } }),
+              notify("item/completed", activity("completed", "over")),
+              notify("turn/completed", { threadId: "child-thread", turn: { id: "child-1", status: "completed" } }),
+            );
+          }, 400);
+          break;
+        }
         case "withdraw":
           write(
             started,

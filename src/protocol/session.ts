@@ -44,6 +44,8 @@ export type TurnInspection = {
   nativeTurnId?: string;
   detail?: string;
   failure?: Failure;
+  /** With "completed": the turn's last reply, when the history carries it. */
+  reply?: string;
 };
 
 // What probeTurn() learned. `failure` is set only for "failed" when the provider said why.
@@ -125,7 +127,8 @@ export function sanitizeToolOptionalFields(fields: Partial<Record<ToolOptionalKe
 
 export type SessionEvent =
   | { type: "text.delta"; nativeTurnId: string; text: string }
-  | { type: "message"; nativeTurnId: string; text: string }
+  // `child`: a subagent said it, so it is never the turn's reply.
+  | { type: "message"; nativeTurnId: string; text: string; child?: true }
   | ({
       type: "tool";
       nativeTurnId: string;
@@ -141,6 +144,8 @@ export type SessionEvent =
       failure?: Failure;
       speed?: string | null;
       speedNote?: string | null;
+      /** Facts to add below the turn's reply in its report. */
+      appendix?: string;
     }
   | { type: "request.withdrawn"; nativeId: string }
   | { type: "spawned"; pid: number; pgid: number; startedAt: string }

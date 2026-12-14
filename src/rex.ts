@@ -125,10 +125,26 @@ async function ok(args: string[], input?: string, opts?: RunOptions): Promise<st
   return r.stdout;
 }
 
+/** How long Pi may take to pick up again after its last background subagent ends. */
+const PI_WAKE_MS = 3_000;
+
 function rootRecord(records: StatusRecord[]): StatusRecord | null {
   const roots = records.filter((r) => !r.id && (r.app || r.effective_app));
   roots.sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
-  return roots[0] ?? null;
+  const root = roots[0] ?? null;
+  return root?.app === "pi" && (root.state === "done" || root.state === "idle") ? piRecord(root, records) : root;
+}
+
+/**
+ * PROTOCOL: Pi's own record says done when its turn ends, while pi-subagents reports each background run in a
+ * child record. When a run ends Pi takes another turn, so the pane is working until that turn starts.
+ */
+function piRecord(root: StatusRecord, records: StatusRecord[]): StatusRecord {
+  const runs = records.filter((r) => r.id?.startsWith("subagents/"));
+  const at = (r: StatusRecord) => Date.parse(r.updated_at ?? "");
+  const busy = runs.some((r) => r.state === "working" || r.state === "blocked");
+  const waking = runs.some((r) => at(r) > at(root) && Date.now() - at(r) < PI_WAKE_MS);
+  return busy || waking ? { ...root, state: "working", msg: "waiting for background subagents" } : root;
 }
 
 /** A malformed Rex JSON reply: the parser's message, plus a `safeMessage` that never quotes the reply. */

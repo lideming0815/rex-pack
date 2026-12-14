@@ -14,7 +14,7 @@ interface DispatchHost {
   stopRequested(): boolean;
   parentStopRequested(): boolean;
   hasRequests(filter: { blocking: true }): boolean;
-  endTurn(turn: ActiveTurn, ended: Ended, by: "stop", since?: number): void;
+  endTurn(turn: ActiveTurn, ended: Ended, by: "stop"): void;
   shutdown(): Promise<void>;
 }
 
@@ -24,7 +24,6 @@ function settleUnsent(host: DispatchHost, turn: ActiveTurn, c: Continuation, che
   if (check === "superseded") queueMicrotask(() => void host.shutdown());
   else if (check === "stopped")
     host.endTurn(turn, { status: "interrupted", failure: transportFailure(STOPPED) }, "stop");
-  else if (check === "report") host.endTurn(turn, { status: "completed" }, "stop", c.sourceSentAt);
   else {
     const failure = { ...c.failure, message: `${c.failure.message}; not continued: ${check.refuse}` };
     host.endTurn(turn, { status: "failed", failure }, "stop");

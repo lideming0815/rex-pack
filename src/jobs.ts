@@ -64,7 +64,10 @@ export async function launch(ctx: Ctx, opts: LaunchOptions): Promise<Job> {
   const wt = opts.worktree ? createWorktree(startDir, id, worktreesRoot()) : null;
   const workdir = wt ? worktreeTarget(wt.path, wt.origin, startDir) : startDir;
   const job = newJob(ctx, worker, t, { ...opts, workdir }, id, wt);
-  writeFileSync(briefPath(job), renderBrief(opts.task, job, t.sharedReport));
+  writeFileSync(
+    briefPath(job),
+    renderBrief(opts.task, job, t.sharedReport && !worker.adapter.saveReplyArgs ? "file" : "reply"),
+  );
   ctx.store.insert(job);
   opts.created?.(job.id);
   const release = await layoutLock(ctx);

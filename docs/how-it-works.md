@@ -36,14 +36,19 @@ and muse do it natively. rex-pack ships a small extension that adds it to Pi.
 1. **Brief.** Your agent calls `rex-pack launch -w WORKER -t "task"`. rex-pack makes a job folder,
    `~/.local/state/rex-pack/jobs/<id>/`, and writes `brief.md`: the task, plus the rules every
    worker gets. Those rules say to share the folder politely, touch only the task's files, leave
-   git alone, and write a full report to `result.md`.
+   git alone, and end with a complete report as the last reply.
 2. **Pane.** `rex split` opens a pane beside yours. What runs in it depends on the worker (see
    below).
 3. **Work.** The worker reads the brief and does the task. You can watch it in its pane.
+   A turn is over once its main agent has replied and the background commands and subagents it
+   started have ended too. A command that never ends, such as a dev server, holds the turn for at
+   most 10 minutes; the report then names it.
 4. **Wait.** `rex-pack wait` returns when every job is settled. It exits `0` when all are done,
    `10` if one needs you, `11` if one failed, `12` if one is waiting out a usage limit, or `124`
    if one is still working. It returns as soon as any job is blocked or waiting.
-5. **Report.** `rex-pack result` prints `result.md`. For structured workers, the first line,
+5. **Report.** rex-pack saves the worker's last reply as `result.md`, and `rex-pack result` prints
+   it. Claude Code, Codex, and agy in pane mode write that file themselves, because rex-pack can't
+   read their replies there. For structured workers, the first line,
    `Model: …`, comes from the agent itself, so it names the model that actually ran.
 6. **Close.** `result` and `run` close the worker's pane once the report is read. Pass `--keep` to
    leave it open for a follow-up with `rex-pack send`. In structured mode, closing an idle worker's

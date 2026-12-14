@@ -119,7 +119,7 @@ process.stdin.on("data", (chunk) => {
   if (!buffer.includes("\\n")) return;
   const brief = /Read (\\S+) and do/.exec(buffer)?.[1];
   buffer = "";
-  if (brief) report = /\\/\\S*\\/result\\.md/.exec(readFileSync(brief, "utf8"))[0];
+  if (brief) report = process.argv[process.argv.indexOf("--rex-pack-report") + 1];
   if (!report) return;
   status("working");
   out(brief ? "Step 1: started\\n" : "Follow-up started\\n");

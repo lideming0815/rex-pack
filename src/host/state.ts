@@ -323,6 +323,23 @@ export function snapshot(hostDir: string, jobDir: string, turn: number, accepted
   } finally {
     fs.closeSync(fd);
   }
+  return record(hostDir, turn, data, mtime);
+}
+
+type SavedEnd = { status: string; appendix?: string };
+
+// INVARIANT: only a completed turn's report becomes the job's result.md, so after a crash a fresh one means done.
+export function saveReport(hostDir: string, jobDir: string, turn: number, reply: string, ended: SavedEnd) {
+  const data = Buffer.from(ended.appendix ? `${reply}\n\n${ended.appendix}` : reply);
+  if (ended.status === "completed") {
+    const staged = join(jobDir, `.result.${randomUUID()}.tmp`);
+    fs.writeFileSync(staged, data, { flag: "wx", mode: 0o600 });
+    fs.renameSync(staged, join(jobDir, "result.md"));
+  }
+  return record(hostDir, turn, data, Date.now());
+}
+
+function record(hostDir: string, turn: number, data: Buffer, mtime: number) {
   const target = snapshotPath(hostDir, turn);
   fs.mkdirSync(turnDir(hostDir, turn), { recursive: true, mode: 0o700 });
   let same = true;

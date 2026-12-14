@@ -208,20 +208,15 @@ class Host {
     return { state: blocked ? "blocked" : this.active || !this.open ? "working" : this.idleStatus } as const;
   }
 
-  freshReport = (sentAt: number) => state.freshReport(this.spec.jobDir, sentAt);
-
-  /** The one way a turn ends: snapshot its report, log turn.ended, and redraw. */
-  finishTurn(
-    t: Pick<ActiveTurn, "turn" | "sentAt" | "model">,
-    ended: Ended,
-    opts: { since?: number; ofActive?: true } = {},
-  ) {
+  /** The one way a turn ends: save its last reply as its report, log turn.ended, and redraw. */
+  finishTurn(t: Pick<ActiveTurn, "turn" | "sentAt" | "model" | "reply">, ended: Ended, opts: { ofActive?: true } = {}) {
     let report: ReturnType<typeof state.snapshot> = null;
     try {
-      report = state.snapshot(this.spec.hostDir, this.spec.jobDir, t.turn, opts.since ?? t.sentAt);
+      const { hostDir, jobDir } = this.spec;
+      if (t.reply) report = state.saveReport(hostDir, jobDir, t.turn, t.reply, ended);
+      else if (!opts.ofActive) report = state.snapshot(hostDir, jobDir, t.turn, t.sentAt);
     } catch {
-      if (opts.ofActive)
-        ended = { status: "failed", failure: transportFailure(`could not snapshot report for turn ${t.turn}`) };
+      if (opts.ofActive) ended = { status: "failed", failure: transportFailure("could not save the turn's report") };
     }
     const { status, failure, speed, speedNote, interruptionReason, held } = ended;
     const reason = status === "interrupted" ? interruptionReason || undefined : undefined;
@@ -235,7 +230,7 @@ class Host {
     this.refresh();
   }
 
-  endTurn(turn: ActiveTurn, ended: Ended, by: "turn_end" | "stop" | "death", since = turn.sentAt) {
+  endTurn(turn: ActiveTurn, ended: Ended, by: "turn_end" | "stop" | "death") {
     if (this.active !== turn) return;
     this.requests.cancel(by, (e) => e.turn === turn.turn);
     if (by === "turn_end" && ended.status === "failed" && ended.failure) {
@@ -243,7 +238,7 @@ class Host {
       if (decision.wait) return this.retry.enter(turn, ended.failure, decision.wait);
       if (decision.failure) ended = { ...ended, failure: decision.failure };
     }
-    this.finishTurn(turn, ended, { since, ofActive: true });
+    this.finishTurn(turn, ended, { ofActive: true });
   }
 
   private shutdownEnd(): Ended & { failure: Failure } {
@@ -270,6 +265,11 @@ class Host {
       [turn.model, this.sessionModel, this.runModel] = [event.model, event.model, event.model];
       this.show(this.log.append(event));
     } else {
+      if (event.type === "message") {
+        const { child, ...said } = event;
+        if (!child && said.text.trim()) turn.reply = said.text;
+        event = { ...said, text: this.requests.mask(said.text) };
+      }
       this.show(this.log.append(event));
       this.ui.syncLiveFooter();
     }

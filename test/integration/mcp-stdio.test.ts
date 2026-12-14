@@ -28,10 +28,7 @@ const ACCOUNT = { email: "worker@example.com", subscriptionType: "max", apiProvi
 const GIT_ID = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
 const SKILL = readFileSync(join(REPO, "skills", "rex-pack", "SKILL.md"), "utf8");
 const SECRET = "sk-ant-api03-SECRETSECRETSECRETSECRET0123456789";
-const report = (text: string): FakeClaudeTurn => ({
-  text,
-  tool: { name: "Write", input: { file_path: "{report}", content: `${text}\n` } },
-});
+const report = (text: string): FakeClaudeTurn => ({ text });
 const bash = (command: string): FakeClaudeTurn => ({ tool: { name: "Bash", input: { command } } });
 const textOf = (r: Reply) => r.content.map((c) => c.text ?? "").join("\n");
 
@@ -430,9 +427,8 @@ test("resume (heartbeats with progressToken 0) and recover take over hosts kille
     ["first", first],
     ["second", second],
   ] as const) {
-    // The replacement provider takes a moment, then writes its report straight to the job's result.md.
-    const write = { name: "Write", input: { file_path: join(job.job_dir, "result.md"), content: `${name} resumed\n` } };
-    fakes[name].setScript({ account: ACCOUNT, turns: [{ text: `${name} resumed`, tool: write, delayMs: 800 }] });
+    // The replacement provider takes a moment before it answers.
+    fakes[name].setScript({ account: ACCOUNT, turns: [{ text: `${name} resumed`, delayMs: 800 }] });
     transcribe(job);
     const host = w.panePid(job.block_id);
     process.kill(host, "SIGKILL");
@@ -523,7 +519,7 @@ test("approve and deny refuse with the pane fallback and leave the request pendi
   assert.notEqual(answered.isError, true, textOf(answered));
   assert.doesNotMatch(JSON.stringify(answered), /private answer/);
   const ended = await s.ok("wait", { jobs: [asked.job.id], timeout: "20s" });
-  assert.deepEqual([ended.jobs[0].status, ended.jobs[0].turn], ["no_result", 1], "the same turn went on and ended");
+  assert.deepEqual([ended.jobs[0].status, ended.jobs[0].turn], ["done", 1], "the same turn went on and ended");
   const [decision] = fakes[1]?.decisions() ?? [];
   assert.equal((decision as Json).decision.response.updatedInput.answers["Which branch?"], "private answer");
 });

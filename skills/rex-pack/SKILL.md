@@ -6,7 +6,7 @@ description: Delegate a bounded task to another coding agent (Claude Code, Codex
 # Delegate to rex-pack workers
 
 `rex-pack` opens a worker agent in a Rex pane beside yours, sends it a written brief, waits on the
-worker's own reported status, and returns the report file the worker writes. You interpret the
+worker's own reported status, and returns its last reply as the report. You interpret the
 user's request and synthesize the results; rex-pack only runs jobs.
 
 **MCP tools.** If `rex-pack` MCP tools (`mcp__rex-pack__*`) are available in this session, prefer
@@ -264,8 +264,8 @@ with a symbol.
    Never make a worker's worktree yourself with `git worktree` and point `-d` at it: rex-pack can
    clean up only what it made, and some workers refuse a folder they weren't told to trust.
 2. **Write a self-contained task.** The worker knows nothing of this conversation: state the goal,
-   files it owns, constraints, and what "done" means. rex-pack wraps it in a brief that requires a
-   full report file and tells the worker it may share the folder.
+   files it owns, constraints, and what "done" means. rex-pack wraps it in a brief that asks for a
+   full report as the last reply and tells the worker it may share the folder. Don't name a report file.
 3. **Launch.** Use `--trust` only for a directory you made for the task or the user's own project.
    Workers that join you in a worktree of a repository their CLI already trusts need no `--trust`.
    If a launch is refused as untrusted in a folder you made for the task, launch it again there

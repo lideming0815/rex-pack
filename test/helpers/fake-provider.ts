@@ -1,6 +1,6 @@
 // Scripted provider for host tests: test/helpers/fake-host.ts runs the real host loop with it.
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -205,7 +205,7 @@ export function fakeProvider(path: string, spec: HostSpec, hooks: SessionHooks):
         hooks.emit({ type: "text.delta", nativeTurnId, text });
         hooks.emit({ type: "message", nativeTurnId, text });
       }
-      let writeReport: (() => Promise<void>) | undefined;
+      let reply: (() => string) | undefined;
       if (step?.report !== undefined) {
         const report = step.report;
         const describeDecision = (decision: Decision) =>
@@ -216,28 +216,20 @@ export function fakeProvider(path: string, spec: HostSpec, hooks: SessionHooks):
             decision.kind === "answer" ? JSON.stringify(decision.answers) : describeDecision(decision),
           )
           .join(",");
-        writeReport = async () => {
-          // Distinguish the acceptance timestamp from even an immediate fake report.
-          await sleep(2);
-          writeFileSync(
-            join(spec.jobDir, "result.md"),
-            report
-              .replaceAll("{text}", () => text)
-              .replaceAll("{steers}", () => steers.join(","))
-              .replaceAll("{decisions}", () => summary)
-              .replaceAll("{answers}", () => answersSummary),
-          );
-        };
+        // The report is whatever the worker says last.
+        reply = () =>
+          report
+            .replaceAll("{text}", () => text)
+            .replaceAll("{steers}", () => steers.join(","))
+            .replaceAll("{decisions}", () => summary)
+            .replaceAll("{answers}", () => answersSummary);
       }
       if (step?.ending === "steer" && steers.length === 0) {
         await new Promise<void>((resolve) => {
           steerArrived = resolve;
         });
       }
-      if (writeReport) {
-        await writeReport();
-        if (closed || active !== nativeTurnId) return;
-      }
+      if (reply) hooks.emit({ type: "message", nativeTurnId, text: reply() });
       if (step?.ending === "exited") {
         if (child) child.kill("SIGKILL");
         else hooks.emit({ type: "exited", code: 1, signal: null, stderrTail: "scripted exit" });

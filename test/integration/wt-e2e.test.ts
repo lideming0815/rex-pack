@@ -1028,7 +1028,7 @@ print -r -- "F:$PWD"
   assert.equal(existsSync(w.wtDir("feat--hop-c")), true);
 });
 
-const report = (text: string) => ({ text, tool: { name: "Write", input: { file_path: "{report}", content: text } } });
+const report = (text: string) => ({ text });
 
 test("launch --worktree, wt list, and rex-pack cleanup share one worktree root", async (t) => {
   const rex = fakeRexCli(t);

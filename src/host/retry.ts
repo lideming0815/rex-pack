@@ -10,9 +10,9 @@ export const BACKOFF_SCHEDULE_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as cons
 export const BACKOFF_BUDGET_MS = 10 * 60 * 1_000;
 export const QUIET_PROBE_MS = 10 * 60 * 1_000;
 export const CONTINUE_NUDGE =
-  "Continue where you left off. Check what is already in the workspace before repeating any work, then finish and write your report.";
+  "Continue where you left off. Check what is already in the workspace before repeating any work, then finish and give your complete final report as your last reply.";
 export const RESUME_NUDGE =
-  "The previous run was interrupted before finishing. Inspect the workspace and any partial changes before repeating anything, then finish and write your report.";
+  "The previous run was interrupted before finishing. Inspect the workspace and any partial changes before repeating anything, then finish and give your complete final report as your last reply.";
 export const STOPPED = "this job was stopped; it takes no more input";
 
 export type ContinuationCause = "usage_limit" | "backoff" | "interruption";
@@ -76,6 +76,8 @@ export interface ActiveTurn {
   confirmed: boolean;
   dispatched: boolean;
   model: string | null;
+  /** The main agent's last message so far: the turn's report when it ends. */
+  reply?: string;
   early: NativeEvent[];
   interruptPending: boolean;
   interrupting: boolean;
@@ -125,9 +127,11 @@ export interface Ended {
   speedNote?: string | null;
   interruptionReason?: InterruptionReason;
   held?: true;
+  /** Facts to add below the reply in the report. */
+  appendix?: string;
 }
 
-export type Check = "superseded" | "stopped" | "report" | "defer" | { refuse: string };
+export type Check = "superseded" | "stopped" | "defer" | { refuse: string };
 
 /** What the retry machinery needs from the host loop. */
 export interface RetryHost {
@@ -143,9 +147,8 @@ export interface RetryHost {
   stopRequested(): boolean;
   parentStopRequested(): boolean;
   superseded(): boolean;
-  freshReport(sentAt: number): boolean;
   hasRequests(filter: { turn?: number; blocking?: true }): boolean;
-  finishTurn(turn: Pick<ActiveTurn, "turn" | "sentAt" | "model">, ended: Ended, opts?: { since?: number }): void;
+  finishTurn(turn: Pick<ActiveTurn, "turn" | "sentAt" | "model">, ended: Ended): void;
   endTurn(turn: ActiveTurn, ended: Ended, by: "turn_end"): void;
   accept(text: string, commandId: string, by: TurnBy, continuation: Continuation): unknown;
   show(event: LogEvent): void;
@@ -185,7 +188,6 @@ export class Retry {
     if (turn.interrupting || turn.interruptPending || !supportsAutoRetry(host.spec.provider)) return {};
     if (host.session?.isUsable?.() === false || host.stopping || host.exited) return {};
     if (host.stopRequested() || host.superseded() || (turn.dispatched && !turn.confirmed)) return {};
-    if (host.freshReport(turn.sentAt)) return {};
     const now = Date.now();
     const root = this.roots.get(turn.rootTurn) ?? { first: now, backoffs: 0, usage: 0 };
     const seen = (id: string) => host.log.seenContinuationIds.has(id);
@@ -293,7 +295,7 @@ export class Retry {
     if (this.waiting === w) this.waiting = null;
   }
 
-  /** End a waiting turn without continuing it. "completed" means the worker's fresh report stands. */
+  /** End a waiting turn without continuing it. */
   end(w: WaitState, status: Ended["status"], failure?: Failure): void {
     if (w.settled) return;
     this.clear(w);
@@ -310,7 +312,6 @@ export class Retry {
         ? { refuse: "the usage limit reset is more than 24 hours overdue" }
         : { refuse: "the automatic retry budget ran out before it could be sent" };
     }
-    if (host.freshReport(c.sourceSentAt)) return "report";
     if (host.hasRequests({ blocking: true })) return "defer";
     const usable = host.session && !host.exited && host.session.isUsable?.() !== false;
     return usable ? null : { refuse: "the provider session is no longer usable" };
@@ -322,7 +323,6 @@ export class Retry {
       this.clear(w);
       void this.host.shutdown();
     } else if (check === "stopped") this.end(w, "interrupted", transportFailure(STOPPED));
-    else if (check === "report") this.end(w, "completed");
     else if (check === "defer") w.timer = setTimeout(() => void this.wake(w), 1000);
     else if (check) this.refuse(w, check.refuse);
     return check !== null;
