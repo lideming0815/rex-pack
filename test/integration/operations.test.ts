@@ -579,6 +579,39 @@ test("view: one agent session's workers and worktrees, or the whole window", asy
   assert.match(unknown.split("\n")[0] ?? "", /整个窗口（认不出当前会话）/);
 });
 
+test("view: a session that took over a pane gets none of the work left there by the one before it", async (t) => {
+  const w = panel(t);
+  const [before, began, after] = ["2026-01-01T09:00:00.000Z", "2026-01-01T10:00:00.000Z", "2026-01-01T11:00:00.000Z"];
+  const pane = { worker_parent: w.parent.blockId };
+  w.job("older-job", null, { ...pane, created_at: before });
+  w.job("own-job", null, { ...pane, created_at: after });
+  // Logged now with a pane and no session, as the MCP server does: later than the session began.
+  w.job("taken-job", { actor_pane: w.parent.blockId });
+  const sessions = join(w.home, ".claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const claude = (times: object) =>
+    writeFileSync(join(sessions, "42.json"), JSON.stringify({ sessionId: id(1), ...times }));
+  const [old, start] = [Date.parse(before) - 1, Date.parse(began)];
+
+  claude({ startedAt: old, sessionSince: start });
+  assert.deepEqual(w.names(await w.view()), ["own", "taken"], "after /clear in the same process");
+  const self = { CLAUDE_CODE_SESSION_ID: id(1), REX_BLOCK: w.parent.blockId };
+  assert.deepEqual(w.names(await w.ok(["view", "--once"], self)), ["own", "taken"], "run by the agent itself");
+  claude({ startedAt: start });
+  assert.deepEqual(w.names(await w.view()), ["own", "taken"], "a new process in the pane");
+  claude({ startedAt: old });
+  assert.deepEqual(w.names(await w.view()), ["own", "taken", "older"], "the session that was there all along");
+  claude({ startedAt: old, sessionSince: Date.now() + 60_000 });
+  assert.deepEqual(w.names(await w.view()), [], "nor what was logged there without a session");
+  assert.equal(w.names(await w.view("--all")).length, 3);
+
+  rmSync(sessions, { recursive: true });
+  const stamp = start.toString(16).padStart(12, "0");
+  const codex = `${stamp.slice(0, 8)}-${stamp.slice(8)}-7000-8000-000000000000`;
+  w.script("lsof", `echo "n/h/.codex/sessions/2026/01/01/rollout-2026-01-01T10-00-00-${codex}.jsonl"`);
+  assert.deepEqual(w.names(await w.view()), ["own", "taken"], "a Codex session's ID says when it began");
+});
+
 test("view: the pane's session comes from its open files, else from what it last logged there", async (t) => {
   const w = panel(t);
   w.job("own-job", { actor_session: id(1) });
