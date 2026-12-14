@@ -33,16 +33,18 @@ export interface Frame {
   tab: number;
   lines: string[];
   scroll: number;
+  /** What the last key did, on lines of its own above the keys. */
+  notice: string[];
   hint: string;
   nowMs: number;
   tick: number;
 }
 
-/** How the height splits: a title, the list, the tab bar, the page, a hint. The list takes at most half. */
-export function layout(height: number, items: number): { list: number; body: number } {
+/** How the height splits: a title, the list, the tab bar, the page, a notice, the keys. The list takes at most half. */
+export function layout(height: number, items: number, notice = 0): { list: number; body: number } {
   const room = Math.max(2, height - 3);
   const list = Math.max(1, Math.min(items, Math.max(3, Math.floor(room / 2)), room - 1));
-  return { list, body: room - list };
+  return { list, body: Math.max(1, room - list - notice) };
 }
 
 const fit = (text: string, width: number): string => {
@@ -158,7 +160,11 @@ function tabLine(frame: Frame, body: number, s: Screen): string {
 const plain = (text: string): string => text.replace(fmt.ANSI_SGR_TOKEN_RE, "");
 
 /** The whole panel, none of its lines wider than `width`: exactly `height` of them unless `split` says otherwise. */
-export function renderFrame(frame: Frame, s: Screen, split = layout(s.height, frame.items.length)): string[] {
+export function renderFrame(
+  frame: Frame,
+  s: Screen,
+  split = layout(s.height, frame.items.length, frame.notice.length),
+): string[] {
   const { list, body } = split;
   const top = Math.max(0, Math.min(frame.selected - Math.floor(list / 2), frame.items.length - list));
   const rows = frame.items.slice(top, top + list).map((item, index) => {
@@ -176,6 +182,7 @@ export function renderFrame(frame: Frame, s: Screen, split = layout(s.height, fr
     tabLine(frame, body, s),
     ...page,
     ...blank(body - page.length),
+    ...frame.notice.slice(0, Math.max(0, s.height - 3 - list - body)).map((line) => truncateWidth(` ${line}`, s.width)),
     truncateWidth(dim(` ${frame.hint}`, s.color), s.width),
   ];
 }

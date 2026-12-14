@@ -1,4 +1,5 @@
 // The interactive session panel: a full-screen, read-only view that redraws as the jobs move.
+import { wrapWidth } from "../ui/format.ts";
 import { type Detail, detailOf } from "./detail.ts";
 import type { Loader } from "./load.ts";
 import { type Group, type Item, isActive, itemsOf } from "./model.ts";
@@ -8,7 +9,8 @@ import type { JobReader } from "./sources.ts";
 /** What the panel may do outside itself. It never answers, approves, sends or cancels. */
 export interface Actions {
   focus(block: string): Promise<boolean>;
-  open(target: string): Promise<boolean>;
+  /** Null once it is open, else why it is not. */
+  open(target: string): Promise<string | null>;
 }
 export interface PanelDeps {
   input: Pick<NodeJS.ReadStream, "on" | "off" | "setRawMode" | "resume" | "pause">;
@@ -24,7 +26,22 @@ export interface PanelDeps {
   timeZone: string;
 }
 
-const HINT = "↑↓ 选择 · ⏎ 跳转 · Tab 切页 · [ ] 翻页 · PgUp/PgDn 滚动 · o 打开 · y 复制 ID · r 刷新 · q 关闭";
+/** The keys that do something on this page. */
+function hintOf(item: Item | undefined, detail: Detail): string {
+  const keys = [
+    "↑↓ 选择",
+    activate(item, startUi()).effect && (item?.row ? "⏎ 跳转" : "⏎ 打开 PR"),
+    detail.tabs.length > 1 && "Tab 切页",
+    detail.steps > 1 && detail.stepName && `[ ] ${detail.stepName}`,
+    "PgUp/PgDn 滚动",
+    detail.file && "o 用应用打开",
+    item && (item.row ? "y 复制 ID" : "y 复制路径"),
+    "r 刷新",
+    "q 关闭",
+  ];
+  return keys.filter(Boolean).join(" · ");
+}
+const noticeOf = (ui: Ui, width: number): string[] => (ui.toast ? wrapWidth(ui.toast, Math.max(10, width - 2)) : []);
 const TICK_MS = 500;
 const LOCAL_EVERY = 4;
 const REMOTE_EVERY = 120;
@@ -122,7 +139,7 @@ export function pressKey(ui: Ui, key: string, at: Position): Reduced {
   const scroll = (by: number): Reduced => ({ ui: { ...quiet, scroll: Math.max(0, Math.min(top, at.scroll + by)) } });
   const step = (by: number): Reduced => {
     const next = Math.max(0, Math.min(detail.steps - 1, ui.step + by));
-    return { ui: { ...quiet, step: next, scroll: null } };
+    return { ui: { ...quiet, step: next, scroll: detail.focus ?? null } };
   };
   if (key === "quit" || key === "escape") return { ui, effect: { kind: "quit" } };
   if (key === "up" || key === "down") return select(index + (key === "up" ? -1 : 1));
@@ -154,15 +171,19 @@ export function compose(
   const items = itemsOf(groups);
   const index = selectedIndex(items, ui, deps.from);
   const item = items[index];
-  const { body } = split ?? layout(s.height, items.length);
-  const wanted = { width: Math.max(10, s.width - 2), color: s.color, tab: item?.row ? ui.tab : 0, step: ui.step };
+  const { body } = split ?? layout(s.height, items.length, noticeOf(ui, s.width).length);
+  const wanted = {
+    ...{ width: Math.max(10, s.width - 2), color: s.color, tab: item?.row ? ui.tab : 0, step: ui.step },
+    // Printed once (the only caller that gives a split), the panel is a summary: no file contents.
+    preview: split === undefined,
+  };
   const empty: Detail = { tabs: [], lines: [], steps: 0, file: null };
   const detail = item
     ? detailOf(item, deps.reader, { ...wanted, materialsNamed: deps.materialsNamed, timeZone: deps.timeZone })
     : empty;
   const top = Math.max(0, detail.lines.length - body);
-  // Unscrolled, a page starts where it reads from: a transcript at its end, a file list around the selected file.
-  const start = detail.tail ? top : Math.max(0, (detail.focus ?? 0) - body + 2);
+  // Unscrolled, a page starts at its top, and a transcript at its end.
+  const start = detail.tail ? top : 0;
   return { items, index, detail, body, scroll: Math.min(top, ui.scroll ?? start), tab: wanted.tab };
 }
 
@@ -189,7 +210,8 @@ export function frameOf(
     lines: at.detail.lines,
     scroll: at.scroll,
   };
-  return { ...view, title: deps.title, checkedAt, hint: ui.toast ?? HINT, nowMs: Date.now(), tick };
+  const below = { notice: noticeOf(ui, s.width), hint: hintOf(at.items[at.index], at.detail) };
+  return { ...view, ...below, title: deps.title, checkedAt, nowMs: Date.now(), tick };
 }
 
 type OnceDeps = Pick<PanelDeps, "loader" | "reader" | "title" | "from" | "materialsNamed" | "timeZone">;
@@ -263,8 +285,8 @@ export function runPanel(deps: PanelDeps): Promise<number> {
         if (await deps.actions.focus(effect.block)) return close(0);
         ui = { ...ui, toast: "跳不过去：这个窗格已经不在了" };
       } else {
-        const opened = await deps.actions.open(effect.target);
-        ui = { ...ui, toast: opened ? `已打开 ${effect.target}` : `打不开 ${effect.target}` };
+        const failed = await deps.actions.open(effect.target);
+        ui = { ...ui, toast: failed === null ? `已打开 ${effect.target}` : `打不开：${failed} · ${effect.target}` };
       }
       draw();
     };
