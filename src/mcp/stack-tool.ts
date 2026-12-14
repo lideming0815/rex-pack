@@ -132,7 +132,8 @@ export async function runStackTool(v: StackInput, call: StackCall): Promise<Call
   const cwd = await resolveDir(call.caller, v.dir, call.signal);
   throwIfAborted(call.signal);
   const env = call.deps.env ?? process.env;
-  const base: StackBaseOptions = { cwd, env, stateDir: call.deps.stateDir?.(), config: call.caller.config() };
+  const where = { cwd, env, via: "mcp" as const };
+  const base: StackBaseOptions = { ...where, stateDir: call.deps.stateDir?.(), config: call.caller.config() };
   const { signal, heartbeat } = call;
   const { stack, dry_run: dryRun } = v;
   const pane = { stack, step: v.step, split: v.split };

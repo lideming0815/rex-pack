@@ -1,5 +1,6 @@
 // Workers: which agent CLI to start, and how. rex-pack keeps no model list: a worker runs its CLI's default
 // model unless one is picked, and model IDs, effort, speed and saved args pass through untouched.
+import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Approvals, type Config, type WorkerConfig, workerConfig } from "./config.ts";
@@ -29,6 +30,8 @@ interface Adapter {
   structuredOnly?: boolean;
   jobDirArgs?: (jobDir: string) => string[];
   args: string[];
+  /** Flags that start the CLI on a session ID rex-pack chose, so the job records which session it is. */
+  sessionArgs?: (id: string) => string[];
   /** Whether wait may approve the worker's own writes inside the job folder. */
   approveWritesInJobDir: boolean;
   tested: boolean;
@@ -57,6 +60,7 @@ const autoUnless =
   (flag: string, ...set: string[]) =>
   (approvals: Approvals, args: string[]): string[] =>
     approvals === "auto" && !hasFlag(args, flag, ...set) ? [flag, "auto"] : [];
+const SESSION_FLAGS = ["--session", "--session-id", "--continue", "-c", "--resume", "-r", "--fork"];
 const addDir = (d: string) => ["--add-dir", d];
 
 type Spec = Omit<Adapter, "name" | "command" | "args" | "approveWritesInJobDir" | "tested"> & Partial<Adapter>;
@@ -123,6 +127,7 @@ const specs: Record<string, Spec> = {
     args: ["--extension", PI_REX_STATUS],
     fullAccessArgs: ["--extension", PI_REX_STATUS],
     neverAsks: true,
+    sessionArgs: (id) => ["--session-id", id],
   },
   muse: {
     label: "Muse",
@@ -160,6 +165,8 @@ export interface Worker {
   archiveThreads: boolean;
   /** Args after `--` for the driver. */
   args: (jobDir: string) => string[];
+  /** The session ID `args` starts the CLI on; null when the CLI or the saved args choose it. */
+  sessionId: string | null;
 }
 
 function adapterFor(name: string): Adapter | undefined {
@@ -231,6 +238,7 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
     retry?.[field] ?? own.retry?.[field] ?? baseOwner?.retry?.[field] ?? config.retry?.[field] ?? true;
   const modelFlag = own.modelFlag ?? base.modelFlag;
   const argsNeedPane = base.structured && requested === "structured" && saved.length;
+  const sessionId = base.sessionArgs && !hasFlag(saved, ...SESSION_FLAGS) ? randomUUID() : null;
   const w: Worker = {
     name: key,
     adapter: base,
@@ -247,6 +255,7 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
         : null,
     retry: { usageLimits: retryFor("usageLimits"), afterInterruption: retryFor("afterInterruption") },
     archiveThreads: own.archiveThreads ?? baseOwner?.archiveThreads ?? true,
+    sessionId,
     args: (jobDir) => {
       // Options go before a `--` end-of-options separator in the saved args. Speed comes last so it wins.
       const sep = saved.indexOf("--");
@@ -260,6 +269,7 @@ export function resolveWorker(name: string, config: Config, ...[model, effort, a
         ...(sep < 0 ? saved : saved.slice(0, sep)),
         ...(w.effort && base.effortArgs ? base.effortArgs(w.effort) : []),
         ...(w.speed && base.speedArgs ? base.speedArgs(w.speed) : []),
+        ...(sessionId && base.sessionArgs ? base.sessionArgs(sessionId) : []),
         ...(sep < 0 ? [] : saved.slice(sep)),
       ];
     },

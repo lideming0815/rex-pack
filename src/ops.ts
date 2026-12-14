@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   type CleanupResult,
   cancel,
@@ -17,20 +19,40 @@ import {
   wait,
 } from "./jobs.ts";
 import { type Ctx, durationMs, type LaunchOptions, type ObservedJob, type ResumeResult } from "./lifecycle.ts";
+import { begin, type Caller, jobFields, type OperationName, recorded } from "./operations.ts";
 import type { ApprovalPersist, Decision } from "./protocol/session.ts";
 import { pruneHint } from "./prune.ts";
 import { MalformedReplyError, safeMessageOf } from "./rex.ts";
 import type { Job, JobStatus } from "./store.ts";
 import { transportFor } from "./transport.ts";
+import { currentHead } from "./worktrees.ts";
 
 export * from "./admin.ts";
 export { type Ctx, defaultStateDir, durationMs, type LaunchOptions } from "./lifecycle.ts";
 export * from "./wt-ops.ts";
 
-export const cancelJob = (ctx: Ctx, id: string): Promise<Job> => cancel(ctx, id);
-export const sendJob = (ctx: Ctx, id: string, text: string): Promise<Job & { steered?: true }> =>
-  followUp(ctx, id, text);
-export const recoverJobs = (ctx: Ctx) => recover(ctx);
+const callerOf = (ctx: Ctx): Caller => ({ env: process.env, via: ctx.via });
+/** A row for an operation on one job; an unknown ID is refused here, before anything is logged. */
+const beginOn = <N extends OperationName>(ctx: Ctx, op: N, id: string) =>
+  begin(ctx.store, callerOf(ctx), op, jobFields(ctx.store.get(id)));
+
+export const cancelJob = async (ctx: Ctx, id: string): Promise<Job> =>
+  recorded(
+    beginOn(ctx, "job.cancel", id),
+    () => cancel(ctx, id),
+    () => ["ok"],
+  );
+export const sendJob = async (ctx: Ctx, id: string, text: string): Promise<Job & { steered?: true }> =>
+  recorded(
+    beginOn(ctx, "job.send", id),
+    () => followUp(ctx, id, text),
+    (sent) => ["ok", { turn: sent.turn, command_id: sent.command_id, steered: sent.steered === true }],
+  );
+export async function recoverJobs(ctx: Ctx) {
+  const entries = await recover(ctx);
+  for (const { id, action, resumed } of entries) if (resumed) beginOn(ctx, "job.resume", id).end("ok", { action });
+  return entries;
+}
 export const listJobs = (ctx: Ctx, opts: { all?: boolean } = {}): Job[] =>
   ctx.store.list(opts.all ? undefined : ctx.parentBlock);
 
@@ -111,16 +133,25 @@ async function launchCollecting(
 ): Promise<{ job: Job; error?: string }> {
   if (signal?.aborted) throw launchAborted(signal);
   let created: string | null = null;
+  const log = begin(ctx.store, callerOf(ctx), "job.launch", { path: resolve(opts.workdir) });
+  const launched = (job: Job, outcome: "ok" | "failed") => {
+    const worker = job.worker_name ?? job.provider;
+    const detail = { worker, pane: job.block_id, worktree: job.worktree_root !== null, base: job.base_commit };
+    log.end(outcome, detail, { ...jobFields(job), owner_pane: job.worker_parent });
+  };
   try {
     const job = await launch(ctx, {
       ...opts,
       created: (id) => {
         created = id;
+        log.note({ job_id: id });
         opts.created?.(id);
       },
     });
+    launched(job, job.status === "error" ? "failed" : "ok");
     return { job };
   } catch (error) {
+    log.end("failed");
     if (created === null || !receipt) throw error;
     // The row exists (and a pane may be open): hand back its durable ID so a caller never launches twice.
     let job: Job;
@@ -351,15 +382,30 @@ export type DecisionInput =
       answers?: Record<string, string> | (() => Record<string, string>);
     };
 
+type Responded = { request: Awaited<ReturnType<ReturnType<typeof requestFor>["respond"]>>; note?: string };
+
 /** Approve, deny, or answer a structured worker's request; the response never echoes answer text. */
-export async function respondRequest(
+export const respondRequest = async (
+  ctx: Ctx,
+  id: string,
+  requestId: string,
+  input: DecisionInput,
+  seq?: number,
+): Promise<Responded> =>
+  recorded(
+    beginOn(ctx, "job.respond", id),
+    () => respond(ctx, id, requestId, input, seq),
+    () => ["ok", { request: requestId, kind: input.kind }],
+  );
+
+async function respond(
   ctx: Ctx,
   id: string,
   requestId: string,
   input: DecisionInput,
   seqInput?: number,
-): Promise<{ request: Awaited<ReturnType<ReturnType<typeof requestFor>["respond"]>>; note?: string }> {
-  const { job, request, respond } = requestFor(ctx, id, requestId);
+): Promise<Responded> {
+  const { job, request, respond: deliver } = requestFor(ctx, id, requestId);
   const seq = seqInput === undefined ? request.seq : seqInput;
   if (!Number.isSafeInteger(seq) || seq < 1) throw new Error("--seq needs a positive integer");
   let decision: Decision = {
@@ -385,7 +431,7 @@ export async function respondRequest(
       decision = { kind: "answer", answers: { [question.id]: input.text } };
     }
   }
-  return { request: await respond(decision, seq), ...(note ? { note } : {}) };
+  return { request: await deliver(decision, seq), ...(note ? { note } : {}) };
 }
 
 interface ResumeJobOptions extends TimeoutOption {
@@ -407,7 +453,11 @@ interface ResumeJobResult {
 export async function resumeJob(ctx: Ctx, id: string, opts: ResumeJobOptions = {}): Promise<ResumeJobResult> {
   const timeout = timeoutArg(opts);
   const deadline = opts.deadline ?? Date.now() + (opts.timeoutMs ?? durationMs(timeout ?? "540s"));
-  const outcome = await resume(ctx, id, { mode: "manual", deadline, ...(opts.signal ? { signal: opts.signal } : {}) });
+  const outcome = await recorded(
+    beginOn(ctx, "job.resume", id),
+    () => resume(ctx, id, { mode: "manual", deadline, ...(opts.signal ? { signal: opts.signal } : {}) }),
+    ({ resumed, action }) => [resumed ? "ok" : "failed", { action }],
+  );
   if (!outcome.resumed) {
     // A live host that refused: report it from that check; a second look could outlast the deadline.
     const job: JobWithRequests = outcome.live
@@ -445,10 +495,19 @@ export async function cleanupJobs(
       .filter((j) => j.block_id || (!opts.done && j.branch))
       .map((j) => j.id);
   const results: CleanupResult[] = [];
+  const forced = opts.force ?? false;
+  const clean = (id: string, work: () => Promise<CleanupResult>) => {
+    const root = ctx.store.get(id).worktree_root;
+    const head = root && existsSync(root) ? currentHead(root, process.env) : null;
+    return recorded(beginOn(ctx, "job.cleanup", id), work, ({ pane, worktree }) => [
+      pane === "unconfirmed" ? "failed" : "ok",
+      { forced, pane, worktree, head },
+    ]);
+  };
   if (opts.done) {
-    for (const id of ids) results.push(await cleanupDone(ctx, id));
+    for (const id of ids) results.push(await clean(id, () => cleanupDone(ctx, id)));
     return { results, incomplete: results.some((r) => r.pane === "unconfirmed") };
   }
-  for (const id of ids) results.push(await cleanup(ctx, id, opts.force ?? false));
+  for (const id of ids) results.push(await clean(id, () => cleanup(ctx, id, forced)));
   return { results, incomplete: results.some((r) => r.worktree === "kept") };
 }

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { Approvals, loadConfig } from "./config.ts";
 import { doctor, formatDoctor } from "./doctor.ts";
 import { runInstallCli } from "./install-cli.ts";
+import { runLog } from "./log-cli.ts";
 import { type McpCliDeps, runMcp } from "./mcp/cli.ts";
 import * as ops from "./ops.ts";
 import { ApprovalPersist } from "./protocol/session.ts";
@@ -69,6 +70,11 @@ const HELP_DOC: HelpDoc = {
       title: "Cleanup & History",
       entries: [
         cmd("ls", "[--all]", "Jobs launched from this pane (or all panes)."),
+        cmd(
+          "log",
+          "[--job ID | --worktree PATH | --agent-session ID | --all] [--json]",
+          "Who launched, changed or removed what (default: this agent session).",
+        ),
         cmd("cancel", "JOB", "Close the worker pane (keeps files and any worktree)."),
         cmd(
           "cleanup",
@@ -87,8 +93,8 @@ const HELP_DOC: HelpDoc = {
         cmd("stack", "init | add | status | list", "Stacked PRs, one worktree per step (`rex-pack stack --help`)."),
         cmd(
           "view",
-          "[--session ID] [--materials GLOB] [--once]",
-          "Read-only panel of a session's workers by checkout.",
+          "[--all] [--session ID] [--materials GLOB] [--once]",
+          "Read-only panel of this agent session's workers and worktrees.",
         ),
         cmd("doctor", "[--json]", "Check Rex versions and pane features without starting a server."),
         cmd("usage", "[WORKER...] [--json] [--no-color]", "Remaining quota per worker (5-hour, weekly, model)."),
@@ -503,6 +509,7 @@ const COMMANDS: Record<string, Command> = {
   "install-cli": command(LOCAL, (io, _, raw) =>
     runInstallCli(raw, { stdout: io.stdout, stderr: io.stderr, env: io.deps.env, cwd: io.deps.cwd }),
   ),
+  log: command(LOCAL, (io, _, raw) => runLog(raw, { stdout: io.stdout, env: io.deps.env ?? process.env })),
   ls: command({ needsRexBlock: true }, (io, _, raw) =>
     io.print(ops.listJobs(io.ctx(), { all: raw.includes("--all") })),
   ),

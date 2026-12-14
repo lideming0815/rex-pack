@@ -135,7 +135,10 @@ function openStoreCtx(deps: McpDeps, readConfig: () => Config, rex: () => Rex, b
   const r = rex();
   const stateDir = (deps.stateDir ?? defaultStateDir)();
   const store = new Store(join(stateDir, "jobs.sqlite"));
-  return { ctx: { ...base, store, rex: r, stateDir, config, ...deps.ctxExtras }, close: () => store.close() };
+  return {
+    ctx: { ...base, store, rex: r, stateDir, config, via: "mcp", ...deps.ctxExtras },
+    close: () => store.close(),
+  };
 }
 type StoreKeys = "store" | "rex" | "stateDir" | "config";
 

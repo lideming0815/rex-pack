@@ -6,17 +6,19 @@ import { parseArgs } from "node:util";
 import { stateRoot } from "../lifecycle.ts";
 import { inspectSession } from "../rex.ts";
 import { Store } from "../store.ts";
+import { findActor } from "../sys/actor.ts";
 import { run as rex } from "../sys/rex-command.ts";
 import { detectRenderOptions, positiveInt } from "../ui/format.ts";
 import { type HelpDoc, renderHelp } from "../ui/help.ts";
 import { type Actions, type PanelDeps, printOnce, runPanel } from "./app.ts";
 import { Loader } from "./load.ts";
+import { type Mine, sessionsIn } from "./mine.ts";
 import { openTarget } from "./open.ts";
 import { JobReader, type Scope } from "./sources.ts";
 
 const HELP: HelpDoc = {
   name: "rex-pack view",
-  tagline: "a read-only panel of this Rex session's workers, grouped by checkout, with PR and CI state.",
+  tagline: "a read-only panel of this agent session's workers and worktrees, with PR and CI state.",
   sections: [
     {
       title: "Usage",
@@ -24,9 +26,9 @@ const HELP: HelpDoc = {
         {
           prefix: "rex-pack",
           command: "view",
-          args: "[--session ID_OR_LABEL] [--from BLOCK] [--materials GLOB]... [--once]",
+          args: "[--session ID_OR_LABEL] [--from BLOCK] [--agent-session ID] [--all] [--materials GLOB]... [--once]",
           summary:
-            "Show the workers of the session (default: the one holding --from or REX_BLOCK). --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*': a folder with a file that mentions a job is listed whole, the files that mention it first. --once prints the panel and exits; so does output that is not a terminal.",
+            "Show what the agent session in --from (default: REX_BLOCK) launched or acted on, with the worktrees it made. --agent-session names one instead. --all starts with the whole Rex session, as does a pane whose agent session is not known. --from selects the worker in that pane. --materials names folders below each main repository, such as '.owner-mode/*': a folder with a file that mentions a job is listed whole, the files that mention it first. --once prints the panel and exits; so does output that is not a terminal.",
         },
       ],
     },
@@ -34,7 +36,7 @@ const HELP: HelpDoc = {
   notes: [
     {
       label: "Keys",
-      text: "Up/Down select · Enter jump to the pane or open the PR · Tab or 1-4 switch page · [ ] other turn or file · o open in its app · y copy ID · r refresh · q close",
+      text: "Up/Down select · Enter jump to the pane or open the PR · Tab or 1-4 switch page · [ ] other turn or file · o open in its app · y copy ID · a this agent session or the whole Rex session · r refresh · q close",
     },
     {
       label: "PR and CI",
@@ -52,6 +54,8 @@ export interface ViewCliIo {
 const OPTIONS = {
   session: { type: "string" },
   from: { type: "string" },
+  "agent-session": { type: "string" },
+  all: { type: "boolean" },
   materials: { type: "string", multiple: true },
   once: { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -83,10 +87,6 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
     if (!target) throw new Error("run inside a Rex pane, or name the session with --session ID_OR_LABEL");
     const session = await inspectSession(target, { env });
     if (session.status !== "open") throw new Error(`cannot find the Rex session of ${target}`);
-    const scope = async (): Promise<Scope> => ({
-      session: session.sessionId,
-      blocks: await openBlocks(session.sessionId, env),
-    });
     const stateDir = stateRoot();
     const reader = new JobReader(stateDir, homedir());
     // Before the first launch there is no job index: that is an empty list, looked for again on each refresh.
@@ -97,9 +97,26 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
       held.store ??= Store.readOnly(index);
       return held.store.list();
     };
-    const store = { list };
+    const operations = () => held.store?.operations() ?? [];
+    const store = { list, operations };
+    const mineNow = async (): Promise<Pick<Scope, "mine" | "unknown">> => {
+      const named = values["agent-session"];
+      if (named !== undefined) return { mine: { sessions: new Set([named]), pane: null } };
+      // Asked for a whole other session, or run by the agent itself: no pane has to be looked into.
+      if (from === null || (values.from === undefined && values.session !== undefined)) return {};
+      const self = values.from === undefined ? findActor(env) : null;
+      if (self?.session) return { mine: { sessions: new Set([self.session]), pane: self.pane } };
+      if (list().some((job) => job.block_id === from)) return { unknown: "从子会话的窗格打开" };
+      const mine: Mine = { sessions: await sessionsIn(from, operations(), env), pane: from };
+      return mine.sessions.size ? { mine } : { unknown: "认不出当前会话" };
+    };
+    const scope = async (): Promise<Scope> => {
+      const [blocks, mine] = await Promise.all([openBlocks(session.sessionId, env), mineNow()]);
+      return { session: session.sessionId, blocks, ...mine };
+    };
     const materials = values.materials ?? [];
     const loader = new Loader({ store, reader, env, scope, materials });
+    loader.all = values.all === true;
     const shared = {
       loader,
       reader,

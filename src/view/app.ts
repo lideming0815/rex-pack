@@ -27,7 +27,7 @@ export interface PanelDeps {
 }
 
 /** The keys that do something on this page. */
-function hintOf(item: Item | undefined, detail: Detail): string {
+function hintOf(item: Item | undefined, detail: Detail, showing: Loader["showing"]): string {
   const keys = [
     "↑↓ 选择",
     activate(item, startUi()).effect && (item?.row ? "⏎ 跳转" : "⏎ 打开 PR"),
@@ -36,6 +36,7 @@ function hintOf(item: Item | undefined, detail: Detail): string {
     "PgUp/PgDn 滚动",
     detail.file && "o 用应用打开",
     item && (item.row ? "y 复制 ID" : "y 复制路径"),
+    showing && `a ${showing.mine ? "看整个窗口" : "只看当前会话"}`,
     "r 刷新",
     "q 关闭",
   ];
@@ -96,6 +97,7 @@ export function selectedIndex(items: Item[], ui: Ui, from: string | null): numbe
 export type Effect =
   | { kind: "quit" }
   | { kind: "refresh" }
+  | { kind: "scope" }
   | { kind: "focus"; block: string }
   | { kind: "open"; target: string }
   | { kind: "copy"; text: string };
@@ -149,6 +151,7 @@ export function pressKey(ui: Ui, key: string, at: Position): Reduced {
   if (key === "[" || key === "]") return step(key === "[" ? -1 : 1);
   if (key === "enter") return activate(item, quiet);
   if (key === "r") return { ui: { ...quiet, toast: "正在刷新…" }, effect: { kind: "refresh" } };
+  if (key === "a") return { ui: { ...quiet, ...page }, effect: { kind: "scope" } };
   if (key === "o") {
     return detail.file
       ? { ui: quiet, effect: { kind: "open", target: detail.file } }
@@ -210,8 +213,8 @@ export function frameOf(
     lines: at.detail.lines,
     scroll: at.scroll,
   };
-  const below = { notice: noticeOf(ui, s.width), hint: hintOf(at.items[at.index], at.detail) };
-  return { ...view, ...below, title: deps.title, checkedAt, nowMs: Date.now(), tick };
+  const below = { notice: noticeOf(ui, s.width), hint: hintOf(at.items[at.index], at.detail, deps.loader.showing) };
+  return { ...view, ...below, title: deps.title, showing: deps.loader.showing, checkedAt, nowMs: Date.now(), tick };
 }
 
 type OnceDeps = Pick<PanelDeps, "loader" | "reader" | "title" | "from" | "materialsNamed" | "timeZone">;
@@ -278,6 +281,15 @@ export function runPanel(deps: PanelDeps): Promise<number> {
     const run = async (effect: Effect) => {
       if (effect.kind === "quit") return close(0);
       if (effect.kind === "refresh") return void refresh(true);
+      if (effect.kind === "scope") {
+        const { showing } = loader;
+        loader.all = showing?.mine ?? false;
+        ui = {
+          ...ui,
+          toast: showing && loader.showing?.text === showing.text ? "认不出当前会话，只能看整个窗口" : null,
+        };
+        return void refresh(false);
+      }
       if (effect.kind === "copy") {
         output.write(`\x1b]52;c;${Buffer.from(effect.text).toString("base64")}\x07`);
         ui = { ...ui, toast: `已复制 ${effect.text}` };

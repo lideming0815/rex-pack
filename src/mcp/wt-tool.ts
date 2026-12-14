@@ -57,11 +57,11 @@ export async function runWtTool(v: WtInput, call: WtCall): Promise<CallToolResul
   }
   const env = call.deps.env ?? process.env;
   const stateDir = ops.resolveStateDir(env, call.deps.stateDir?.());
-  const base = { cwd, env, stateDir };
+  const base = { cwd, env, stateDir, via: "mcp" as const };
   const name = v.name ?? "";
   switch (v.action ?? "list") {
     case "create":
-      return okResult({ ...ops.wtEnterOp({ cwd, env, name, from: v.from }) });
+      return okResult({ ...ops.wtEnterOp({ ...base, name, from: v.from }) });
     case "cleanup":
       return okResult({ ...ops.wtCleanupOp({ ...base, name, force: v.force === true }) });
     case "cleanup_merged":

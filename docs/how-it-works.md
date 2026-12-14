@@ -194,7 +194,7 @@ create a session on demand.
 | Path | What |
 |---|---|
 | `~/.local/state/rex-pack/jobs/<id>/` | `brief.md`, `result.md`, `screen.txt`, `launch.log` |
-| `~/.local/state/rex-pack/jobs.sqlite` | Job metadata |
+| `~/.local/state/rex-pack/jobs.sqlite` | Job metadata, and the log of operations that `rex-pack log` reads |
 | `~/.local/state/rex-pack/hosts/<id>/` | A structured job's event log, epoch leases, and control socket |
 | `~/.local/state/rex-pack/stops/` | Private stop records for cancelled jobs |
 | `~/.config/rex-pack/config.json` | Saved workers, default models, effort, approvals, transport, retry |

@@ -37,6 +37,7 @@ export type StackBaseOptions = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   stateDir?: string | undefined;
+  via?: "mcp" | undefined;
   home?: string | undefined;
   config?: Config | undefined;
 };
@@ -76,6 +77,7 @@ export type Repo = {
   repoName: string;
   store: StackStore;
   config: Config;
+  via: "mcp" | undefined;
 };
 
 const RESERVED_NAMES = new Set(["__proto__", "constructor", "prototype"]);
@@ -101,7 +103,7 @@ export function openRepo(opts: StackBaseOptions): Repo {
   const home = opts.home ?? homedir();
   const stateDir = resolveStateDir(opts.env, opts.stateDir, home);
   const store = stackStore(stateDir, slug.mainRoot, slug.repoName);
-  return { cwd, env: opts.env, home, ...slug, store, config: opts.config ?? {} };
+  return { cwd, env: opts.env, via: opts.via, home, ...slug, store, config: opts.config ?? {} };
 }
 
 export const repoRef = (repo: Repo) => ({ repo: repo.repoName, main_root: repo.mainRoot });
@@ -235,7 +237,8 @@ function enterStep(repo: Repo, stack: StackRecord, branch: string, parent: strin
   }
   let result: WtEnterResult;
   try {
-    result = wtEnterOp({ cwd: repo.cwd, env, home: repo.home, name: branch, from: start ?? undefined });
+    const where = { cwd: repo.cwd, env, home: repo.home, stateDir: repo.store.stateDir, via: repo.via };
+    result = wtEnterOp({ ...where, name: branch, from: start ?? undefined });
   } catch (error) {
     throw error instanceof WtError ? new StackError(error.message, error.exitCode) : error;
   }
@@ -381,6 +384,7 @@ function backendCtx(repo: Repo, signal: AbortSignal | undefined, save: Save): Ba
     cwd: repo.cwd,
     mainRoot: repo.mainRoot,
     stateDir: repo.store.stateDir,
+    via: repo.via,
     signal,
     persist: async (stack, stepId, patch) => {
       await save((state) => {
