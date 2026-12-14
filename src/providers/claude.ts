@@ -605,9 +605,9 @@ export class ClaudeSession implements P.ProviderSession {
     // An echoed result for another turn is unrelated or a replay.
     if (!turn || (hasEcho && !echoed.some((id) => turn.ids.has(id)))) return;
     // Claude took a turn of its own: a task notification or a subagent's hand-back ("peer") woke it. It
-    // speaks for this turn only once ours has run.
+    // speaks for this turn only once ours has run, except to say a call was refused unchecked.
     const woken = !hasEcho && /^(task-notification|peer)$/.test(String(asRecord(frame.origin)?.kind));
-    if (woken && this.outstanding(turn).length > 0) return;
+    if (woken && this.outstanding(turn).length > 0 && !frames.autoModeUncheckedFailure(frame)) return;
     const ours = hasEcho || woken;
     // Only a result can cover an ID. A replay of the original ID covers that ID alone.
     for (const id of echoed) if (turn.ids.has(id)) turn.covered.add(id);
