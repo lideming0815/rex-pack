@@ -11,6 +11,7 @@ export const resultPath = (job: JobDir) => join(job.job_dir, "result.md");
 const keptPath = (job: RoundFiles) => join(job.job_dir, `round-${job.command_id}.md`);
 export const reportPath = (job: RoundFiles) => (existsSync(keptPath(job)) ? keptPath(job) : resultPath(job));
 export const briefPath = (job: JobDir) => join(job.job_dir, "brief.md");
+export const instructionPath = (job: JobDir, n: number) => join(job.job_dir, `instruction-${n}.md`);
 export const screenPath = (job: JobDir) => join(job.job_dir, "screen.txt");
 
 /** How a worker should ask its requester. Only the structured transport can bring an answer back mid-turn. */
@@ -40,6 +41,19 @@ a line \`Model: <your exact model ID>\` (the model you are actually running on).
 /** "reply": rex-pack saves the last reply. "file": this pane's replies can't be read, so the worker writes one. */
 export const reportRule = (job: JobDir, report: "reply" | "file"): string =>
   report === "reply" ? REPLY_REPORT : fileReport(job);
+
+export const readPrompt = (path: string) => `Read ${path} and do what it says.`;
+
+/** Keep a follow-up. One with several lines or a long one is read from its file: a pane's input joins lines. */
+export function saveInstruction(job: JobDir, text: string): { path: string; prompt: string } {
+  let n = 1;
+  while (existsSync(instructionPath(job, n))) n++;
+  const path = instructionPath(job, n);
+  writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+  const asked = text.trim();
+  const typed = asked.startsWith("/") || (asked.length <= 400 && !/[\r\n]/.test(asked));
+  return { path, prompt: typed ? text : readPrompt(path) };
+}
 
 /** Rename the last turn's report to the next free result-N.md, so it can't pass for the next one. Returns the undo. */
 export function setAsideReport(job: RoundFiles): () => void {

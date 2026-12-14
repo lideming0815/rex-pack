@@ -2,7 +2,17 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LegacyHostError } from "../host/state.ts";
-import { briefPath, keepReport, reportPath, resultPath, saveScreen, screenPath, setAsideReport } from "../jobfiles.ts";
+import {
+  briefPath,
+  keepReport,
+  readPrompt,
+  reportPath,
+  resultPath,
+  saveInstruction,
+  saveScreen,
+  screenPath,
+  setAsideReport,
+} from "../jobfiles.ts";
 import {
   type Clock,
   type Ctx,
@@ -123,7 +133,7 @@ export class PaneTransport {
   }
 
   prompt(job: Job): string {
-    return `Read ${briefPath(job)} and do what it says.`;
+    return readPrompt(briefPath(job));
   }
 
   reconcile(_ctx: Ctx, job: Job): Job {
@@ -171,12 +181,15 @@ export class PaneTransport {
     const mine = { turn: pending.turn, maxSeq: Number.MAX_SAFE_INTEGER, pendingCommandId: commandId };
     let sentAt: number;
     let restoreReport: (() => void) | undefined;
+    let instruction: { path: string; prompt: string } | undefined;
     try {
       restoreReport = setAsideReport(job);
-      ({ sentAt } = await this.send(pending, text));
+      instruction = saveInstruction(job, text);
+      ({ sentAt } = await this.send(pending, instruction.prompt));
     } catch (error) {
       if (!enterMayHaveLanded(error)) {
         restoreReport?.();
+        if (instruction) rmSync(instruction.path, { force: true });
         ctx.store.updateIf(job.id, mine, { pending_command_id: prevPending });
       }
       throw error;

@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -360,6 +361,42 @@ test("a finished round's report stays what it was when the pane goes on", async 
   writeFileSync(report, "FRESH\n");
   restore();
   assert.equal(readFileSync(report, "utf8"), "FRESH\n", "a refused send puts an old report over a newer one");
+  await w.ok(["cancel", job.id], as);
+});
+
+test("a pane reads a long follow-up from a file, and every follow-up it took is kept", async (t) => {
+  const w = world(t);
+  writeFileSync(join(w.root, "pane.cjs"), PANE_WORKER);
+  w.script("fake-pi", `exec "${process.execPath}" "${join(w.root, "pane.cjs")}" "$@"`);
+  const workers = { pi: { command: join(w.root, "bin", "fake-pi") } };
+  writeFileSync(join(w.root, "config.json"), JSON.stringify({ workers }));
+  const as = { REX_BLOCK: w.parent.blockId };
+  const job = JSON.parse(await w.ok(["launch", "-w", "pi", "-t", "x"], as));
+  const round = async (text: string) => {
+    await w.ok(["wait", job.id, "--timeout", "20s"], as);
+    await w.ok(["send", job.id, text], as);
+    await w.ok(["wait", job.id, "--timeout", "20s"], as);
+    return w.ok(["result", job.id, "--keep"], as);
+  };
+  const lines = `fix:\n- one\n\n- two ${"长".repeat(800)}\n`;
+  const long = "word ".repeat(200).trim();
+  // The fake worker answers "ok" to an instruction that tells it to read a file.
+  assert.equal(await round("more"), "answer to more\n");
+  assert.equal(await round(lines), "ok\n");
+  assert.equal(await round(long), "ok\n");
+  assert.equal(await round("/compact\nkeep names"), "answer to /compact keep names\n", "a command must be typed");
+  assert.equal((await w.cli(["send", job.id, "!not-a-prompt"], as)).code, 2);
+  const kept = readdirSync(job.job_dir).filter((name) => name.startsWith("instruction-"));
+  assert.deepEqual(
+    kept.sort(),
+    [1, 2, 3, 4].map((n) => `instruction-${n}.md`),
+  );
+  assert.equal(readFileSync(join(job.job_dir, "instruction-2.md"), "utf8"), lines);
+  const tasks = new JobReader(w.state, w.home).tasks(w.database().get(job.id));
+  assert.deepEqual(
+    tasks.map(({ turn, text }) => [turn, text.trim()]),
+    ["x", "more", lines, long, "/compact\nkeep names"].map((text, index) => [index + 1, text.trim()]),
+  );
   await w.ok(["cancel", job.id], as);
 });
 

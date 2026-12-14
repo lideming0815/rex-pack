@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { readEvents } from "../host/eventlog.ts";
 import * as pane from "../host/render.ts";
 import { hostDirectory, hostLiveness, readTurnInput, snapshotPath, viewSources } from "../host/state.ts";
-import { briefPath, reportPath, screenPath } from "../jobfiles.ts";
+import { briefPath, instructionPath, reportPath, screenPath } from "../jobfiles.ts";
 import { briefTask, headline, reportHeadline } from "../protocol/brief.ts";
 import { Approvals } from "../protocol/common.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
@@ -186,9 +186,10 @@ export class JobReader {
   /** Each turn's instruction in order: the brief's task, then what was sent after it. */
   tasks(job: Job): { turn: number; text: string }[] {
     const hostDir = hostDirOf(this.stateDir, job);
-    const turns = Array.from({ length: hostDir ? (job.turn ?? 1) : 1 }, (_, index) => index + 1);
+    const turns = Array.from({ length: hostDir ? (job.turn ?? 1) : 21 }, (_, index) => index + 1);
     return turns.flatMap((turn) => {
-      const text = (hostDir && readTurnInput(hostDir, turn)) ?? (turn === 1 ? read(briefPath(job)) : null);
+      const text =
+        (hostDir && readTurnInput(hostDir, turn)) ?? read(turn === 1 ? briefPath(job) : instructionPath(job, turn - 1));
       return text === null ? [] : [{ turn, text: briefTask(text).task }];
     });
   }

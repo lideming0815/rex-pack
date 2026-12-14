@@ -501,7 +501,8 @@ Job files live in `~/.local/state/rex-pack/jobs/<id>/` (`brief.md`, `result.md`,
 follow-up also has the `command_id` of its round and the commit (`head`) and files (`tree`, uncommitted and new
 ones included) right before it, so two trees in `git diff` show what changed. A follow-up never replaces an earlier report:
 pane jobs rename it to `result-1.md`, `result-2.md` and so on (numbered by report, not by turn; a Pi turn
-that ended without a final reply leaves what it said before in `interim.md`), and structured jobs keep
+that ended without a final reply leaves what it said before in `interim.md`) and keep each follow-up as
+`instruction-1.md` and so on, which the worker is told to read when it is long or has several lines, and structured jobs keep
 `~/.local/state/rex-pack/hosts/<id>/turns/<turn>/result.md`. Settings are in
 `~/.config/rex-pack/config.json` (`$RP config` shows it). Playbooks are in `~/.config/rex-pack/playbooks/`.
 
