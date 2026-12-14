@@ -97,6 +97,32 @@ function decodeJob(row: Record<string, unknown>): Job {
   return Job.parse(decoded);
 }
 
+/** One thing done through rex-pack. Rows outlive the job they name. */
+export interface Operation {
+  id: number;
+  at: string;
+  op: string;
+  /** Null while it runs, and for good when the process died first. */
+  outcome: "ok" | "failed" | null;
+  actor_tool: string | null;
+  actor_session: string | null;
+  /** Null unless verified; `owner_pane` is what a launch named as its Owner's. */
+  actor_pane: string | null;
+  owner_pane: string | null;
+  via: "cli" | "mcp";
+  job_id: string | null;
+  repo: string | null;
+  path: string | null;
+  branch: string | null;
+  detail: Record<string, unknown>;
+}
+type OperationFields = Partial<Omit<Operation, "id" | "at" | "detail">> & { detail?: object };
+
+const encodeOperation = ({ detail, ...rest }: OperationFields): [string, SQLInputValue][] => [
+  ...Object.entries(rest).filter(([, value]) => value !== undefined),
+  ...(detail ? ([["detail", JSON.stringify(detail)]] as [string, string][]) : []),
+];
+
 export class Store {
   private db: DatabaseSync;
 
@@ -113,7 +139,10 @@ export class Store {
     this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, parent_block TEXT NOT NULL, block_id TEXT,
         provider TEXT NOT NULL, model TEXT NOT NULL, label TEXT NOT NULL, workdir TEXT NOT NULL, job_dir TEXT NOT NULL,
-        status TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL, sent_at TEXT, finished_at TEXT);`);
+        status TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL, sent_at TEXT, finished_at TEXT);
+      CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY, at TEXT NOT NULL, op TEXT NOT NULL, outcome TEXT,
+        actor_tool TEXT, actor_session TEXT, actor_pane TEXT, owner_pane TEXT, via TEXT NOT NULL, job_id TEXT,
+        repo TEXT, path TEXT, branch TEXT, detail TEXT NOT NULL DEFAULT '{}');`);
     // Lock before reading the columns so concurrent openers cannot migrate the same column.
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -172,6 +201,29 @@ export class Store {
       ? this.db.prepare(`SELECT * FROM jobs WHERE parent_block = ? ORDER BY created_at`).all(parentBlock)
       : this.db.prepare(`SELECT * FROM jobs ORDER BY created_at`).all();
     return rows.map(decodeJob);
+  }
+
+  startOperation(fields: OperationFields & { op: string; via: Operation["via"] }): number {
+    const entries: [string, SQLInputValue][] = [["at", new Date().toISOString()], ...encodeOperation(fields)];
+    const names = entries.map(([key]) => key).join(", ");
+    const { lastInsertRowid } = this.db
+      .prepare(`INSERT INTO operations (${names}) VALUES (${entries.map(() => "?").join(", ")})`)
+      .run(...entries.map(([, value]) => value));
+    return Number(lastInsertRowid);
+  }
+
+  updateOperation(id: number, fields: OperationFields): void {
+    const entries = encodeOperation(fields);
+    this.db
+      .prepare(`UPDATE operations SET ${entries.map(([key]) => `${key} = ?`).join(", ")} WHERE id = ?`)
+      .run(...entries.map(([, value]) => value), id);
+  }
+
+  /** Every operation, oldest first; none in a database that only an older rex-pack has written. */
+  operations(): Operation[] {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'operations'").get()) return [];
+    const rows = this.db.prepare("SELECT * FROM operations ORDER BY id").all();
+    return rows.map((row) => ({ ...row, detail: JSON.parse(String(row.detail)) }) as unknown as Operation);
   }
 
   // Launch order can differ from the order in which workers acquire the layout lock.

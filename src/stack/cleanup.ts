@@ -1,5 +1,6 @@
 // `stack cleanup`: drop steps whose pull requests merged, reparent what survives, and retarget their PRs.
 import { lstatSync } from "node:fs";
+import { beginIn } from "../operations.ts";
 import { canonicalPath } from "../sys/fs.ts";
 import * as wt from "../worktrees.ts";
 import { type JobsRead, jobsProblem, readActiveJobs, stepProblem } from "./backend-git.ts";
@@ -122,13 +123,20 @@ function verdict(
 function removeStep(ctx: CleanupCtx, item: Removable): string | { error: string } {
   const action = item.worktree;
   const path = action.mode === "prune" ? action.path : item.step.worktree;
+  const { branch } = item.step;
+  const log =
+    action.mode === "missing"
+      ? null
+      : beginIn(ctx.stateDir, ctx, "wt.remove", { repo: ctx.mainRoot, path: canonicalPath(path), branch });
   try {
     if (action.mode !== "missing") wt.deleteLinkedWorktree(ctx.mainRoot, path, {}, ctx.env);
   } catch (error) {
+    log?.end("failed");
     return { error: `cannot remove worktree ${path}: ${(error as Error).message}` };
   }
-  if (item.head === null) return "already_deleted";
-  const deleted = wt.deleteBranchAt(ctx.mainRoot, item.step.branch, item.head, ctx.env);
+  const { head } = item;
+  const deleted = head === null ? "already_deleted" : wt.deleteBranchAt(ctx.mainRoot, branch, head, ctx.env);
+  log?.end("ok", { head, forced: false, branch_deleted: deleted === "deleted" });
   return typeof deleted === "string" ? deleted : `error: ${deleted.message}`;
 }
 

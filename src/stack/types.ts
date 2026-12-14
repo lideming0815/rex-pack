@@ -133,6 +133,7 @@ export interface BackendCtx {
   cwd: string;
   mainRoot: string;
   stateDir: string;
+  via?: "mcp" | undefined;
   signal?: AbortSignal | undefined;
   persist(stack: string, stepId: string, patch: Partial<StackStep>): Promise<void>;
 }

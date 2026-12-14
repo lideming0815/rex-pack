@@ -20,12 +20,16 @@ import {
   segmentAt,
 } from "../transports/host-channel.ts";
 import { singleLine, stripTerminalEscapes } from "../ui/format.ts";
+import type { Mine } from "./mine.ts";
 import type { JobFacts, Material } from "./model.ts";
 
 /** A Rex session and the blocks now open in it. */
 export interface Scope {
   session: string;
   blocks: ReadonlySet<string>;
+  /** The agent session the panel was opened from; null with the reason when it is not known. */
+  mine?: Mine | null;
+  unknown?: string | null;
 }
 /** A worker belongs to the session it was opened in, or to the session of the pane that launched it. */
 export const inSession = (job: Job, scope: Scope): boolean =>

@@ -1,12 +1,14 @@
 // Gathers the panel's model: local state on every refresh, reviews and shared material on a slower one.
+import { existsSync } from "node:fs";
 import type { Store } from "../store.ts";
 import { type Checkout, readCheckout } from "./checkout.ts";
 import { forgeOf, lookupReview, type ReviewLookup } from "./ci.ts";
+import { madeTrees, ownedBy } from "./mine.ts";
 import { type Group, type Material, type Row, rowState, sortGroups } from "./model.ts";
 import { inSession, type JobReader, type Scope, scanMaterials } from "./sources.ts";
 
 export interface LoadDeps {
-  store: Pick<Store, "list">;
+  store: Pick<Store, "list"> & Partial<Pick<Store, "operations">>;
   reader: JobReader;
   env: NodeJS.ProcessEnv;
   /** The session and its open blocks, asked of Rex again on each slow refresh. */
@@ -26,9 +28,18 @@ export class Loader {
   private groups: Group[] = [];
   /** When reviews were last looked up. */
   checkedAt: number | null = null;
+  /** Show the whole Rex session even when the agent session is known. */
+  all = false;
 
   constructor(deps: LoadDeps) {
     this.deps = deps;
+  }
+
+  /** Which work is listed, for the title; null when nobody asked for one agent session. */
+  get showing(): { mine: boolean; text: string } | null {
+    const { mine, unknown } = this.scope ?? {};
+    if (mine) return { mine: !this.all, text: this.all ? "整个窗口" : "当前会话" };
+    return unknown ? { mine: false, text: `整个窗口（${unknown}）` } : null;
   }
 
   private review(checkout: Checkout): Group["review"] {
@@ -40,24 +51,30 @@ export class Loader {
   async local(signal?: AbortSignal): Promise<Group[]> {
     this.scope ??= await this.deps.scope();
     const scope = this.scope;
-    const listed = this.deps.store.list().filter((job) => inSession(job, scope));
+    const { store } = this.deps;
+    const [every, log] = [store.list(), store.operations?.() ?? []];
+    const mine = scope.mine ? ownedBy(scope.mine, every, log) : null;
+    const narrow = mine !== null && !this.all;
+    const listed = every.filter((job) => (narrow ? mine.jobs.has(job.id) : inSession(job, scope)));
+    const here = madeTrees(log, (row) => row.actor_pane !== null && scope.blocks.has(row.actor_pane));
+    const trees = [...(mine?.trees ?? []), ...(narrow ? [] : here)].filter((path) => existsSync(path));
     const jobs = listed.map((job) => this.deps.reader.observed(job));
-    const workdirs = [...new Set(jobs.map((job) => job.workdir))];
+    const workdirs = [...new Set([...jobs.map((job) => job.workdir), ...trees])];
     const checkouts = await Promise.all(workdirs.map((workdir) => readCheckout(workdir, this.deps.env, signal)));
     const byWorkdir = new Map(workdirs.map((workdir, index) => [workdir, checkouts[index] as Checkout]));
     const groups = new Map<string, Group>();
-    for (const job of jobs) {
-      const checkout = byWorkdir.get(job.workdir) as Checkout;
-      const row: Row = { job, state: rowState(job), facts: this.deps.reader.facts(job) };
-      const group = groups.get(checkout.root) ?? {
-        checkout,
-        rows: [],
-        review: this.review(checkout),
-        materials: this.materials.get(checkout.main) ?? [],
-      };
-      group.rows.push(row);
+    const groupOf = (workdir: string): Group => {
+      const checkout = byWorkdir.get(workdir) as Checkout;
+      const materials = this.materials.get(checkout.main) ?? [];
+      const group = groups.get(checkout.root) ?? { checkout, rows: [], review: this.review(checkout), materials };
       groups.set(checkout.root, group);
+      return group;
+    };
+    for (const job of jobs) {
+      const row: Row = { job, state: rowState(job), facts: this.deps.reader.facts(job) };
+      groupOf(job.workdir).rows.push(row);
     }
+    for (const path of trees) groupOf(path);
     this.groups = sortGroups([...groups.values()]);
     return this.groups;
   }

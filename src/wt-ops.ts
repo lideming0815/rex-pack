@@ -2,6 +2,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { beginIn } from "./operations.ts";
 import { type Job, type JobStatus, Store } from "./store.ts";
 import { canonicalPath, inside } from "./sys/fs.ts";
 import type { CheckoutInfo, GitWorktree } from "./worktrees.ts";
@@ -21,9 +22,9 @@ export class WtError extends Error {
 }
 
 type WtBaseOptions = { cwd: string; env: NodeJS.ProcessEnv; home?: string | undefined };
-type WtJobsOptions = WtBaseOptions & { stateDir?: string | undefined };
+type WtJobsOptions = WtBaseOptions & { stateDir?: string | undefined; via?: "mcp" | undefined };
 type Removal = { beforeRemove?: ((mainRoot: string) => void) | undefined };
-export type WtEnterOptions = WtBaseOptions & { name: string; from?: string | undefined };
+export type WtEnterOptions = WtJobsOptions & { name: string; from?: string | undefined };
 export type WtListOptions = WtJobsOptions & { signal?: AbortSignal | undefined };
 /** `beforeRemove` gets the main root just before removal, only when `cwd` is inside the worktree being removed. */
 export type WtCleanupOptions = WtJobsOptions & Removal & { name?: string | undefined; force?: boolean | undefined };
@@ -94,9 +95,14 @@ export function resolveStateDir(env: NodeJS.ProcessEnv, stateDir?: string, home:
   return env.REX_PACK_STATE_DIR ?? join(env.XDG_STATE_HOME ?? join(home, ".local", "state"), "rex-pack");
 }
 
-type Repo = { cwd: string; env: NodeJS.ProcessEnv; info: CheckoutInfo; root: string; worktrees: GitWorktree[] };
+type Repo = { cwd: string; env: NodeJS.ProcessEnv; info: CheckoutInfo; root: string; worktrees: GitWorktree[] } & {
+  log: <N extends "wt.create" | "wt.remove">(
+    op: N,
+    wt: { path: string; branch: string | null },
+  ) => ReturnType<typeof beginIn<N>>;
+};
 
-function openRepo(opts: WtBaseOptions): Repo {
+function openRepo(opts: WtJobsOptions): Repo {
   const cwd = canonicalPath(opts.cwd);
   let info: CheckoutInfo;
   try {
@@ -105,7 +111,11 @@ function openRepo(opts: WtBaseOptions): Repo {
     throw new WtError(`${cwd} is not in a standard git checkout: ${messageOf(error)}`, 2);
   }
   const root = canonicalPath(git.worktreesRoot(opts.env, opts.home ?? homedir()));
-  return { cwd, env: opts.env, info, root, worktrees: git.listGitWorktrees(info.mainRoot, opts.env) };
+  const log: Repo["log"] = (op, { path, branch }) => {
+    const stateDir = resolveStateDir(opts.env, opts.stateDir, opts.home);
+    return beginIn(stateDir, { env: opts.env, via: opts.via }, op, { repo: info.mainRoot, path, branch });
+  };
+  return { cwd, env: opts.env, info, root, worktrees: git.listGitWorktrees(info.mainRoot, opts.env), log };
 }
 
 const deepestWorktree = (wts: GitWorktree[], path: string) =>
@@ -238,13 +248,16 @@ function createLinked(
   } catch (error) {
     throw new WtError(messageOf(error), 2);
   }
+  const log = repo.log("wt.create", { path, branch: name });
   try {
     if (prunable) git.deleteLinkedWorktree(mainRoot, prunable.path, {}, repo.env);
     git.addLinkedWorktree(mainRoot, path, name, existed ? null : base, repo.env);
   } catch (error) {
+    log.end("failed");
     throw new WtError(messageOf(error), 1);
   }
   const origin = repo.cwd;
+  log.end("ok", { base, branch_existed: existed });
   git.writeWtOrigin(path, origin, repo.env);
   return enterResult(repo, { path, branch: name }, { created: true, branch_existed: existed, origin, base });
 }
@@ -440,13 +453,17 @@ export function wtCleanupOp(opts: WtCleanupOptions): WtCleanupResult {
   if (cdTarget) opts.beforeRemove?.(repo.info.mainRoot);
   const guard = force ? null : currentRemovalGuard(repo, wt, file);
   if (guard?.blockers.length) return { removed: false, name, branch, path, reasons: guard.blockers };
+  const head = wt.prunable ? wt.head : git.currentHead(path, repo.env);
+  const log = repo.log("wt.remove", wt);
   try {
     git.deleteLinkedWorktree(repo.info.mainRoot, path, { force }, repo.env);
   } catch (error) {
+    log.end("failed");
     throw new WtError(messageOf(error), 1);
   }
   const warnings = lingeringWarnings(guard?.jobs ?? jobs.byPath.get(path) ?? [], wt);
   const branchDeleted = branch ? deleteBranch(repo, branch, verified, warnings) : false;
+  log.end("ok", { head, forced: force, branch_deleted: branchDeleted });
   git.removeEmptyRepoDir(repo.root, repo.info.repoName);
   const after = { branch_deleted: branchDeleted, cd_target: cdTarget, warnings };
   return { removed: true, forced: force, name, branch, path, ...after };
@@ -511,14 +528,17 @@ function sweepOne(sweep: Sweep, snap: GitWorktree, fresh: GitWorktree | undefine
     out.kept.push({ name, path, branch, reason: blocker });
     return;
   }
+  const log = repo.log("wt.remove", wt);
   try {
     git.deleteLinkedWorktree(mainRoot, path, {}, repo.env);
   } catch (error) {
+    log.end("failed");
     out.kept.push({ name, path, branch, reason: `git refused to remove it: ${messageOf(error)}` });
     return;
   }
   out.cd_target = cdTarget ?? out.cd_target;
   const branchDeleted = deleteBranch(repo, branch, wt.head, out.warnings);
+  log.end("ok", { head: wt.head, forced: false, branch_deleted: branchDeleted });
   out.removed.push({ name, path, branch, pr: pr.number, branch_deleted: branchDeleted });
   out.warnings.push(...lingeringWarnings(guard.jobs, wt));
 }

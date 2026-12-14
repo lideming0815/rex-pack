@@ -299,14 +299,21 @@ rex-pack stack init billing && rex-pack stack add feat/schema   # stacked PRs, o
 rex-pack stack status                                 # each step's state, PR, and whether it needs a restack
 rex-pack stack diff 2                                 # review step 2 in rexdiff beside this pane
 rex-pack stack restack && rex-pack stack submit       # rebase bottom to top, push, open draft PRs
-rex-pack view --materials '.owner-mode/*'             # this Rex session's workers by checkout, with PR and CI
+rex-pack view --materials '.owner-mode/*'             # this agent session's workers and worktrees, with PR and CI (--all: whole window)
+rex-pack log --worktree PATH                          # who made, used and removed a worktree, even after it is gone
 ```
+
+`log` lists who launched, instructed, answered, stopped, cleaned up or pruned a job, and who made or removed a worktree
+through rex-pack: the agent session, the time and the outcome, never the text of a task, instruction or answer. By default it
+shows the session that runs it; `--job`, `--worktree`, `--agent-session` and `--all` choose others.
 
 `wait` exits **0** when everything is done, **10** if a worker needs you, **11** if one failed,
 **12** if one is waiting out a usage limit, **13** if a pane worker stalled under `--stall-after`, and
 **124** if one is still working (just `wait` again).
 
-`view` is a read-only panel of the workers of one Rex session, grouped by the checkout they work in.
+`view` is a read-only panel of what the agent session in this pane launched or acted on, grouped by checkout, with the
+worktrees it made through rex-pack. `a` (or `--all`) switches to every worker of the Rex session, which is also what it
+shows, with the reason, when it cannot tell which agent session runs in the pane.
 Each checkout shows its branch, the lines it adds and removes since it left `origin`'s default branch
 (uncommitted edits included, untracked files not), its commit, uncommitted files, and the open pull or merge request with
 its checks (`gh` for github.com origins, `glab` for others; it warns when the checks ran on another

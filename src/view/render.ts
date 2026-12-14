@@ -25,6 +25,8 @@ export interface Screen {
 }
 export interface Frame {
   title: string;
+  /** Which work is listed, when one agent session can be told from the rest. */
+  showing: { mine: boolean; text: string } | null;
   /** When the reviews were last looked up, as a clock time; null while the first lookup runs. */
   checkedAt: string | null;
   items: Item[];
@@ -94,6 +96,7 @@ function groupLine(group: Group, frame: Frame, s: Screen): string {
     faint(c.dirty ? `${c.dirty} 个文件未提交` : "干净"),
   ].filter(Boolean);
   const other = { missing: "目录已不存在", plain: "不是 git 仓库", unreadable: "git 状态读不出" };
+  if (group.rows.length === 0) git.push(faint("还没派过子会话"));
   const state = c.state === "git" ? git.join(faint(" · ")) : faint(other[c.state]);
   return spread(`▾ ${bold(singleLine(c.name), s.color)} ${state}`, reviewText(group, frame.tick, s.color), s.width);
 }
@@ -143,7 +146,8 @@ function titleLine(frame: Frame, s: Screen): string {
   const ended = rows.length ? "都已结束" : "还没有派出过";
   const counts = `${groups} 个工作区 · ${rows.length} 个子会话 · ${open ? `${open} 个没结束` : ended}`;
   const checked = frame.checkedAt === null ? "正在查询 CI…" : `CI 查询于 ${frame.checkedAt}`;
-  return spread(` ${bold(singleLine(frame.title), s.color)} · ${counts}`, dim(checked, s.color), s.width);
+  const scope = frame.showing ? `${frame.showing.text} · ` : "";
+  return spread(` ${bold(singleLine(frame.title), s.color)} · ${scope}${counts}`, dim(checked, s.color), s.width);
 }
 
 function tabLine(frame: Frame, body: number, s: Screen): string {
@@ -172,7 +176,8 @@ export function renderFrame(
     if (top + index !== frame.selected) return line;
     return s.color ? `\x1b[7m${fit(plain(line), s.width)}\x1b[0m` : `>${plain(line).slice(1)}`;
   });
-  if (rows.length === 0) rows.push(dim("  这个会话还没有派出子会话", s.color));
+  const none = frame.showing?.mine ? "当前会话还没有派出子会话，按 a 看整个窗口" : "这个会话还没有派出子会话";
+  if (rows.length === 0) rows.push(dim(`  ${none}`, s.color));
   const page = frame.lines.slice(frame.scroll, frame.scroll + body).map((line) => truncateWidth(` ${line}`, s.width));
   const blank = (count: number) => Array<string>(Math.max(0, count)).fill("");
   return [

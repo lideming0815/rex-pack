@@ -41,6 +41,7 @@ export interface Ctx {
   parentIdentity?: string | null;
   /** A verified local caller owns its workers even when they run in another session. */
   keepParentIdentity?: boolean;
+  via?: "mcp";
 }
 
 export interface LaunchSpec {
@@ -547,12 +548,12 @@ export function newJob(
   opts: LaunchOptions,
   id: string,
   wt: Worktree | null,
-) {
+): Job {
   const parentJob = ctx.store.list().find((row) => row.block_id !== null && row.block_id === ctx.parentBlock);
   const dirty = wt?.originDirty
     ? `worktree made from ${wt.base.slice(0, 12)}; your uncommitted changes in ${wt.origin} are not in it`
     : null;
-  const job: Job = {
+  return {
     id,
     parent_block: ctx.parentBlock,
     block_id: null,
@@ -582,7 +583,7 @@ export function newJob(
     speed_note: null,
     cancel_requested_at: null,
     worker_name: worker.name,
-    native_session_id: null,
+    native_session_id: worker.sessionId,
     retry_usage_limits: worker.retry.usageLimits,
     retry_after_interruption: worker.retry.afterInterruption,
     host_epoch: t.takeovers ? 1 : null,
@@ -596,5 +597,4 @@ export function newJob(
     opened_at: null,
     parent_job_id: parentJob?.id ?? null,
   };
-  return job;
 }

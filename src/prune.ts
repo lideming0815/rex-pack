@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { isJobId, isPathComponent, LegacyHostError, stopRecordPath, takeJobLock, withLeaseLock } from "./host/state.ts";
 import { worktreeOf } from "./jobs.ts";
 import { type Ctx, nonTerminal } from "./lifecycle.ts";
+import { begin, jobFields } from "./operations.ts";
 import { paneState } from "./rex.ts";
 import { type Job, type JobStatus, Store } from "./store.ts";
 import { inside } from "./sys/fs.ts";
@@ -339,6 +340,7 @@ async function removeJob(
       const kept = verdict.recheck?.();
       if (kept) return { ...result, kept };
       if (!ctx.store.deleteIfUnchanged(snapshot)) return { ...result, kept: "the row changed during prune" };
+      begin(ctx.store, { env: process.env, via: ctx.via }, "job.prune", jobFields(job)).end("ok");
       return removeFolders(ctx, job, verdict.folders?.() ?? { remove: [join(ctx.stateDir, "hosts", id)] });
     };
     return verdict.locked ? verdict.locked(remove) : remove();
