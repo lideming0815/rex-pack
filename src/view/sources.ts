@@ -162,6 +162,23 @@ export class JobReader {
     return read(path);
   }
 
+  /** The start of a file, and whether there is more; null when it cannot be read. */
+  start(path: string): { text: string; more: boolean } | null {
+    return attempt(() => {
+      const fd = fs.openSync(path, "r");
+      try {
+        const buffer = Buffer.alloc(PREVIEW_BYTES + 1);
+        const size = fs.readSync(fd, buffer, 0, buffer.length, 0);
+        const more = size > PREVIEW_BYTES;
+        // A character cut in half at the end is dropped.
+        const text = buffer.toString("utf8", 0, Math.min(size, PREVIEW_BYTES));
+        return { text: more ? text.replace(/\uFFFD+$/, "") : text, more };
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+  }
+
   /** Each turn's instruction in order: the brief's task, then what was sent after it. */
   tasks(job: Job): { turn: number; text: string }[] {
     const hostDir = hostDirOf(this.stateDir, job);
@@ -218,6 +235,7 @@ function attempt<T>(work: () => T | null): T | null {
   }
 }
 
+const PREVIEW_BYTES = 64 * 1024;
 const MAX_FILES = 500;
 const MAX_BYTES = 2 * 1024 * 1024;
 /** Files under the folders `patterns` name below `main`, for the folders that mention one of `jobIds`. */

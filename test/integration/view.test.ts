@@ -2,17 +2,27 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Job, Store } from "../../src/store.ts";
-import { displayWidth } from "../../src/ui/format.ts";
+import { displayWidth, stripTerminalEscapes } from "../../src/ui/format.ts";
 import { compose, frameOf, parseKeys, pressKey, runPanel, startUi, type Ui } from "../../src/view/app.ts";
 import { parseShortstat } from "../../src/view/checkout.ts";
 import { forgeOf, parseGithub, parseGitlab } from "../../src/view/ci.ts";
 import { Loader } from "../../src/view/load.ts";
 import { summarizeChecks } from "../../src/view/model.ts";
+import { openTarget } from "../../src/view/open.ts";
 import { renderFrame } from "../../src/view/render.ts";
 import { JobReader, scanMaterials } from "../../src/view/sources.ts";
 import { fakeRexCli } from "../helpers/fake-rex-cli.ts";
@@ -275,9 +285,12 @@ test("view --once: a session's workers by checkout, with review, checks, state a
   assert.match(page(), /# Parser fixed/);
   assert.deepEqual(press("o"), { kind: "open", target: join(w.state, "jobs", "codex-done", "result.md") });
   press("4");
-  assert.match(page(), /材料 · \.owner-mode\/batch-1[^\n]*\n> ● launch\.md\n {4}charter\.md$/);
+  assert.match(page(), /材料 · \.owner-mode\/batch-1[^\n]*\n> ● launch\.md\n {4}charter\.md\n/);
+  assert.match(page(), /── launch\.md ─*\nlaunched codex-done$/, "the selected file is read in the panel");
   assert.ok(!page().includes("old.md"), "a folder that never mentions the session's jobs is listed");
+  assert.match(painted().at(-1) ?? "", /\[ \] 切换材料/);
   press("]");
+  assert.match(page(), /\n {2}● launch\.md\n> {3}charter\.md\n\n── charter\.md ─*\ngoals$/);
   assert.deepEqual(press("o"), { kind: "open", target: join(app, ".owner-mode", "batch-1", "charter.md") });
   assert.deepEqual(press("y"), { kind: "copy", text: "codex-done" });
   press("up");
@@ -603,6 +616,134 @@ test("view: material is read below the repository only, and closing the panel st
   const left = written.findIndex((chunk) => chunk.includes("\x1b[?1049l"));
   assert.ok(left >= 0, "the panel never left the alternate screen");
   assert.deepEqual(written.slice(left + 1), [], "the panel drew after it closed");
+});
+
+test("view: a long folder keeps its selected file and what it says in sight", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  w.job("job-1", app, { worker_session: session.sessionId, report: "ok" });
+  const notes = join(app, "notes", "batch");
+  mkdirSync(notes, { recursive: true });
+  for (let index = 10; index < 40; index++) writeFileSync(join(notes, `n${index}.md`), `job-1 says ${index}`);
+  writeFileSync(join(notes, "a.bin"), Buffer.from([0, 1, 2, 3]));
+  writeFileSync(join(notes, "b.log"), `${"x".repeat(99)}\n`.repeat(3000));
+  const reader = new JobReader(w.state, w.home);
+  const scope = async () => ({ session: session.sessionId, blocks: new Set<string>() });
+  const loader = new Loader({ store: w.store, reader, env: w.env, scope, materials: ["notes/*"] });
+  await loader.remote();
+  const groups = await loader.local();
+  const deps = { loader, reader, from: null, materialsNamed: true, title: "owner", timeZone: "UTC" };
+  const screen = { width: 80, height: 20, color: false };
+  let ui = startUi();
+  const press = (key: string) => {
+    ui = pressKey(ui, key, compose(groups, ui, deps, screen)).ui;
+  };
+  const shown = () => renderFrame(frameOf(groups, ui, deps, screen, 0), screen);
+  for (const key of ["down", "4", ..."]".repeat(20)]) press(key);
+  const text = shown().join("\n");
+  assert.match(text, /\n > ● n30\.md/, "the selected file scrolled out of sight");
+  assert.match(text, /\n job-1 says 30\n/, "its content is out of sight");
+  for (let index = 0; index < 20; index++) press("]");
+  assert.match(shown().join("\n"), /> {3}b\.log/);
+  assert.match(compose(groups, ui, deps, screen).detail.lines.at(-1) ?? "", /只显示开头.*按 o/);
+  press("[");
+  assert.match(shown().join("\n"), /> {3}a\.bin[\s\S]*不是文本文件/);
+
+  const once = await w.view(["--session", session.sessionId, "--materials", "notes/*"]);
+  assert.match(once.stdout, /n39\.md/, "printed once, every file is listed");
+  assert.ok(!once.stdout.includes("job-1 says"), "printed once, file contents are left out");
+});
+
+test("view: what a key did has its own lines, and the keys stay on screen", async (t) => {
+  const w = world(t);
+  const session = w.rex.addSession("owner");
+  const app = w.repo("app", "git@gitee.com:acme/app.git");
+  w.job("job-1", app, { worker_session: session.sessionId, report: "ok" });
+  const reader = new JobReader(w.state, w.home);
+  const scope = async () => ({ session: session.sessionId, blocks: new Set<string>() });
+  const loader = new Loader({ store: w.store, reader, env: w.env, scope, materials: [] });
+  const written: string[] = [];
+  const noop = () => undefined;
+  const input = Object.assign(new EventEmitter(), { setRawMode: noop, resume: noop, pause: noop });
+  const write = (chunk: string) => written.push(chunk);
+  const output = Object.assign(new EventEmitter(), { columns: 60, rows: 24, write });
+  const why = "Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
+  const actions = { focus: async () => false, open: async () => why };
+  const deps = { loader, reader, from: null, title: "owner", materialsNamed: false, timeZone: "UTC" };
+  const closed = runPanel({ ...deps, input, output, actions, color: false });
+  t.after(() => input.emit("data", "q"));
+  const until = async (pattern: RegExp) => {
+    for (let tries = 0; tries < 200 && !pattern.test(written.at(-1) ?? ""); tries++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.match(written.at(-1) ?? "", pattern);
+  };
+  await until(/job-1/);
+  input.emit("data", "j");
+  input.emit("data", "o");
+  await until(/打不开/);
+  const lines = (written.at(-1) ?? "").split("\r\n").map((line) => stripTerminalEscapes(line));
+  assert.equal(lines.length, 24);
+  assert.ok(lines.every((line) => displayWidth(line) <= 60));
+  assert.match(lines.at(-1) ?? "", /↑↓ 选择/);
+  const said = lines.map((line) => line.trim()).join(" ");
+  assert.ok(said.includes(why), `the reason is cut short:\n${lines.join("\n")}`);
+  assert.ok(said.replaceAll(" ", "").includes(join(w.state, "jobs", "job-1", "brief.md")), "which file is not said");
+  input.emit("data", "q");
+  assert.equal(await closed, 0);
+});
+
+test("view: a file or link opens with macOS beside the Rex app, and through Rex from anywhere else", async (t) => {
+  const w = world(t);
+  const { blockId } = w.rex.addSession("owner");
+  const env = { ...w.env, REX_BLOCK: blockId };
+  const log = join(w.root, "opened.log");
+  const script = (name: string, body: string) =>
+    writeFileSync(join(w.root, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  script("open", `printf '%s\\n' "$*" >> '${log}'`);
+  const opened = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const app = "/Applications/Rex.app/Contents/MacOS/Rex";
+  const refusal = "Rex.app is not accepting actions.";
+  const place = (principal: Record<string, unknown>, process: string) => {
+    script("ps", `echo '${process}'`);
+    const block = { block_id: blockId, owner: "client:app" };
+    const clients = [{ client_id: "client:cli" }, { client_id: "client:app", info: { kind: "app" }, principal }];
+    w.rex.update((world) => {
+      world.force = [
+        { prefix: ["block", "inspect"], code: 0, stdout: JSON.stringify({ block }) },
+        { prefix: ["client", "ls"], code: 0, stdout: JSON.stringify({ clients }) },
+        { prefix: ["open"], code: 1, stdout: "", stderr: `Error: ${refusal}\n` },
+      ];
+    });
+  };
+
+  place({ kind: "peer", pid: 42 }, app);
+  for (const target of ["/tmp/report.html", "/tmp/result.json", "/tmp/run.command", "https://github.com/a/b/pull/1"])
+    assert.equal(await openTarget(target, env), null);
+  const text = (path: string) => `-t ${path}`;
+  assert.deepEqual(
+    opened(),
+    ["/tmp/report.html", text("/tmp/result.json"), text("/tmp/run.command"), "https://github.com/a/b/pull/1"],
+    "a file that could run is only ever read as text",
+  );
+  for (const target of ["file:///Applications/Calculator.app", "x-app://run", "-a Calculator", "notes.md"])
+    assert.match((await openTarget(target, env)) ?? "", /不是/);
+  script("open", "echo 'No application knows how to open it.' >&2; exit 1");
+  assert.match((await openTarget("/tmp/report.html", env)) ?? "", /No application knows how to open it/);
+
+  script("open", `printf '%s\\n' "$*" >> '${log}'`);
+  const before = opened().length;
+  const server = "/Users/x/Rex Server.app/Contents/MacOS/rex";
+  for (const [principal, process] of [
+    [{ kind: "tailscale" }, app],
+    [{ kind: "peer", pid: 42 }, "sshd-session: x"],
+    [{ kind: "peer", pid: 42 }, server],
+  ] as const) {
+    place(principal, process);
+    assert.equal(await openTarget("/tmp/report.html", env), refusal);
+  }
+  assert.equal(await openTarget("/tmp/report.html", w.env), refusal, "outside a Rex pane nobody is known to be here");
+  assert.equal(opened().length, before, "a file was opened on a computer nobody is sitting at");
 });
 
 test("view: keys, forges and check summaries", () => {

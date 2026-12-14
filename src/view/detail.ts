@@ -8,6 +8,8 @@ import { type JobReader, materialsFor } from "./sources.ts";
 const { bold, dim, green, red, stripTerminalEscapes, stripUnsafeControls, wrapWidth } = fmt;
 export const JOB_TABS = ["任务", "报告", "动态", "材料"] as const;
 const GROUP_TABS = ["工作区"] as const;
+/** Files listed at once above the selected one's content. */
+const LISTED = 6;
 
 export interface Detail {
   tabs: readonly string[];
@@ -16,9 +18,11 @@ export interface Detail {
   steps: number;
   /** What `o` opens: the file this page shows or has selected. */
   file: string | null;
+  /** What `[` and `]` change here, in words, when there is more than one. */
+  stepName?: string;
   /** Start at the end: a transcript is read from its latest line. */
   tail?: true;
-  /** The line to keep in view: the selected file. */
+  /** The line `[` and `]` bring to the top: the file list, with the selected file's content under it. */
   focus?: number;
 }
 export interface DetailOptions {
@@ -29,6 +33,8 @@ export interface DetailOptions {
   step: number;
   /** Whether a folder to look for material in was named at all. */
   materialsNamed: boolean;
+  /** Show the selected file's content below a short list; otherwise list every file and nothing more. */
+  preview: boolean;
   timeZone: string;
 }
 
@@ -42,14 +48,26 @@ function body(text: string, width: number): string[] {
 }
 const yellow = (text: string, color: boolean) => fmt.paint(text, "\x1b[33m", color);
 
-/** A heading that names the folder, then one line per file; ● marks the files that mention the jobs. */
-function materialLines(materials: Material[], jobIds: string[], o: DetailOptions): string[] {
+function previewLines(path: string, name: string, reader: JobReader, o: DetailOptions): string[] {
+  const title = fmt.truncateWidth(`── ${name} `, o.width);
+  const rule = dim(`${title}${"─".repeat(Math.max(0, o.width - fmt.displayWidth(title)))}`, o.color);
+  const read = reader.start(path);
+  if (!read) return ["", rule, dim("（读不到这个文件）", o.color)];
+  if (read.text.includes("\0")) return ["", rule, dim("不是文本文件，按 o 用应用打开", o.color)];
+  if (read.text.trim() === "") return ["", rule, dim("（空文件）", o.color)];
+  const more = read.more ? ["", dim("文件较大，这里只显示开头，按 o 用应用看全文", o.color)] : [];
+  return ["", rule, ...body(read.text, o.width), ...more];
+}
+
+/** A heading that names the folder, one line per file, then the selected one; ● marks files that mention the jobs. */
+function materialLines(materials: Material[], jobIds: string[], reader: JobReader, o: DetailOptions): string[] {
   if (materials.length === 0) {
     return [dim(o.materialsNamed ? "材料目录里没有提到这里的任务的文件" : "没有指定材料目录（--materials）", o.color)];
   }
   const folders = new Set(materials.map((material) => material.folder));
   const [only] = folders.size === 1 ? folders : [];
-  const heading = `材料${only ? ` · ${fmt.singleLine(only)}` : ""} · ● 提到了这里的任务`;
+  const count = o.preview && materials.length > 1 ? ` · ${o.step + 1}/${materials.length}` : "";
+  const heading = `材料${only ? ` · ${fmt.singleLine(only)}` : ""}${count} · ● 提到了这里的任务`;
   const files = materials.map((material, index) => {
     const mentioned = material.jobs.some((id) => jobIds.includes(id));
     const shown = only ? material.file : `${material.folder}/${material.file}`;
@@ -57,7 +75,14 @@ function materialLines(materials: Material[], jobIds: string[], o: DetailOptions
     const line = `${index === o.step ? ">" : " "} ${mentioned ? "●" : " "} ${name}`;
     return index === o.step ? bold(line, o.color) : mentioned ? line : dim(line, o.color);
   });
-  return [dim(heading, o.color), ...files];
+  if (!o.preview) return [dim(heading, o.color), ...files];
+  const top = Math.max(0, Math.min(o.step - Math.floor(LISTED / 2), files.length - LISTED));
+  const chosen = materials[o.step];
+  return [
+    dim(heading, o.color),
+    ...files.slice(top, top + LISTED),
+    ...(chosen ? previewLines(chosen.path, fmt.singleLine(chosen.file), reader, o) : []),
+  ];
 }
 
 const CHECK_MARKS = { pass: "✓", fail: "✕", running: "…", manual: "○", skipped: "–" } as const;
@@ -114,20 +139,20 @@ function deltaLines(group: Group, o: DetailOptions): string[] {
   return [`改动 ${deltaText(delta, o.color)} ${dim(`· ${delta.files} 个文件`, o.color)}`, ...note, ""];
 }
 
-function groupDetail(group: Group, o: DetailOptions): Detail {
+function groupDetail(group: Group, reader: JobReader, o: DetailOptions): Detail {
   const jobIds = group.rows.map((row) => row.job.id);
   const materials = materialsFor(group.materials, jobIds);
   const where = dim(fmt.singleLine(group.checkout.root), o.color);
   const above = [where, ...deltaLines(group, o), ...reviewLines(group, o), ""];
-  const lines = [...above, ...materialLines(materials, jobIds, o)];
-  const chosen = { steps: materials.length, file: materials[o.step]?.path ?? null, focus: above.length + 1 + o.step };
-  return { tabs: GROUP_TABS, lines, ...chosen };
+  const lines = [...above, ...materialLines(materials, jobIds, reader, o)];
+  const chosen = { steps: materials.length, stepName: "切换材料", file: materials[o.step]?.path ?? null };
+  return { tabs: GROUP_TABS, lines, ...chosen, focus: above.length };
 }
 
 /** The page `o.tab` of the selected item. A page that cannot be read says so; it never takes the panel down. */
 export function detailOf(item: Item, reader: JobReader, o: DetailOptions): Detail {
   try {
-    return item.row ? jobDetail(item, item.row, reader, o) : groupDetail(item.group, o);
+    return item.row ? jobDetail(item, item.row, reader, o) : groupDetail(item.group, reader, o);
   } catch (error) {
     const why = fmt.singleLine(error instanceof Error ? error.message : String(error));
     return {
@@ -165,7 +190,7 @@ function jobDetail(item: Item, row: Row, reader: JobReader, o: DetailOptions): D
     const turns = reports.length > 1 ? ` · ${o.step + 1}/${reports.length} · [ ] 翻看其他轮` : "";
     const text = reader.text(shown.path);
     const lines = [dim(`${shown.label}${turns}`, o.color), ...body(text ?? "（读不到这份报告）", o.width)];
-    return { tabs: JOB_TABS, lines, steps: reports.length, file: shown.path };
+    return { tabs: JOB_TABS, lines, steps: reports.length, stepName: "切换轮次", file: shown.path };
   }
   if (o.tab === 2) {
     const lines = reader.transcript(job, { width: o.width, color: o.color, utf8: true, timeZone: o.timeZone });
@@ -175,9 +200,10 @@ function jobDetail(item: Item, row: Row, reader: JobReader, o: DetailOptions): D
   const materials = materialsFor(item.group.materials, [job.id]);
   return {
     tabs: JOB_TABS,
-    lines: materialLines(materials, [job.id], o),
+    lines: materialLines(materials, [job.id], reader, o),
     steps: materials.length,
+    stepName: "切换材料",
     file: materials[o.step]?.path ?? null,
-    focus: 1 + o.step,
+    focus: 0,
   };
 }

@@ -317,8 +317,12 @@ log, so it is current before any `wait`. The lower half pages through the select
 follow-ups, the report each turn saved, its transcript with what each approval was for, and the
 `--materials` folders that mention it: the files that name the worker are marked and come first, the
 folder's other files follow, and a folder that links out of the repository is not read. A report's
-first line is not quoted in the list when its turn asked for a secret. Enter jumps to the worker's pane or opens the pull request; the panel never answers,
-approves, sends, or cancels. `--once` prints it and exits.
+first line is not quoted in the list when its turn asked for a secret. `[` and `]` move through the
+files, and the selected one is read in the panel itself. `o` opens it in its app: beside the Rex app
+through macOS, from another computer through `rex open`, which needs Remote Control turned on in
+Rex's settings. A file that is not a document opens as text, so a script is never run. Enter jumps to
+the worker's pane or opens the pull request; the panel never answers, approves, sends, or cancels.
+`--once` prints it without file contents and exits.
 
 ## 🔌 MCP server
 

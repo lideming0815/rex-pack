@@ -11,6 +11,7 @@ import { detectRenderOptions, positiveInt } from "../ui/format.ts";
 import { type HelpDoc, renderHelp } from "../ui/help.ts";
 import { type Actions, type PanelDeps, printOnce, runPanel } from "./app.ts";
 import { Loader } from "./load.ts";
+import { openTarget } from "./open.ts";
 import { JobReader, type Scope } from "./sources.ts";
 
 const HELP: HelpDoc = {
@@ -33,7 +34,7 @@ const HELP: HelpDoc = {
   notes: [
     {
       label: "Keys",
-      text: "Up/Down select · Enter jump to the pane or open the PR · Tab or 1-4 switch page · [ ] step · o open file · y copy ID · r refresh · q close",
+      text: "Up/Down select · Enter jump to the pane or open the PR · Tab or 1-4 switch page · [ ] other turn or file · o open in its app · y copy ID · r refresh · q close",
     },
     {
       label: "PR and CI",
@@ -65,7 +66,7 @@ async function openBlocks(session: string, env: NodeJS.ProcessEnv): Promise<Set<
 
 const rexActions = (env: NodeJS.ProcessEnv): Actions => ({
   focus: async (block) => (await rex(["focus", "--", block], undefined, { env, timeoutMs: 5_000 })).code === 0,
-  open: async (target) => (await rex(["open", "--", target], undefined, { env, timeoutMs: 10_000 })).code === 0,
+  open: (target) => openTarget(target, env),
 });
 
 export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
