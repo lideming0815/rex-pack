@@ -361,6 +361,32 @@ test("explicit new-session and normal parent split remain separate choices", asy
   assert.equal(w.block(fresh.block_id)?.closed, true);
 });
 
+test("a worker's pane and tab are named after its task, and --label wins", async (t) => {
+  const w = world(t);
+  w.variant("inspector", [{ text: "done" }]);
+  w.paneWorker("scout");
+  const task = "\n# 独立评审 #1167\n\n当前目录冻结于 0e8d3c07e。";
+  const named = "独立评审 #1167 · ";
+  const name = (job: Json) => w.block(job.block_id)?.label;
+
+  const host = await w.launch("inspector", "-t", task);
+  assert.equal(name(host), `${named}inspector`);
+  assert.equal(host.label, host.id, "the saved record keeps its label");
+  assert.equal(name(await w.launch("scout", "-t", task)), `${named}scout`);
+  assert.equal(name(await w.launch("scout", "-t", task, "--label", "mine")), "mine");
+  const tab = await w.launch("scout", "-t", task, "--session", w.parent.sessionId, "--tab");
+  assert.equal(name(tab), `${named}scout`);
+  await w.launch("scout", "-t", task, "--new-session");
+  const created = w.rex.calls().find((c) => c.args.includes("session.create"));
+  assert.equal(JSON.parse(created?.stdin ?? "{}").initial_windows[0].window_label, `${named}scout`);
+
+  const long = name(await w.launch("scout", "-t", `${"长".repeat(80)} tail`)) ?? "";
+  assert.match(long, /^长{10,30}… · scout$/);
+  const secret = name(await w.launch("scout", "-t", "Use --token hunter2secret to sign in")) ?? "";
+  assert.match(secret, /^Use --token .* · scout$/);
+  assert.doesNotMatch(secret, /hunter2secret/);
+});
+
 test("workers --configured lists saved profiles and probes the launch ID, not its display name", async (context) => {
   const fixture = world(context);
   assert.deepEqual((await fixture.cli(["workers", "--configured"])).json, []);

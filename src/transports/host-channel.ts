@@ -28,6 +28,7 @@ import {
   readHostLease,
   snapshotPath,
 } from "../host/state.ts";
+import { paneName } from "../jobfiles.ts";
 import type { HostOptions, TurnOutcome } from "../lifecycle.ts";
 import {
   type InterruptionReason,
@@ -338,7 +339,7 @@ export class HostChannel {
     const where = session ? { session } : {};
     return this.rex.open({
       dir,
-      label: job.label,
+      label: paneName(job),
       command: process.execPath,
       args,
       anchor,

@@ -17,7 +17,7 @@ pieces, all through the `rex` command:
 | Rex feature | What rex-pack uses it for |
 |---|---|
 | `REX_BLOCK` | Each Rex pane gets this variable. rex-pack reads it to know which pane your agent is in, so workers open beside it and `cleanup` closes only your workers. |
-| `rex split` | Opens each worker's pane next to yours, without taking focus, labeled with the job name. |
+| `rex split` | Opens each worker's pane next to yours, without taking focus. It is named after the first line of the task and the worker, such as `Review the parser · codex`, or your `--label`. |
 | Program Status Protocol | Agents running in Rex report their own state: idle, working, done, blocked, or error, plus *why* they're blocked (a permission, a question, sign-in). rex-pack reads it with `rex block call program_status`. This is how a pane worker's turn is known to be over without guessing from the screen. |
 | `rex events` | A live stream of status changes for the session. `wait` follows it instead of polling. |
 | `rex block call process` | Whether the worker's process is still alive, so a crash shows up as `exited`, not as a worker that never finishes. |
