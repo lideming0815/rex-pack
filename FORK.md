@@ -55,7 +55,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | long-followups | fix | A pane refused a long or multi-line follow-up typed as one line; it is saved in the job folder and read from there. |
 | pi-status | fix | A Pi turn stopped in the pane, or a dialog closed after the turn, no longer leaves the worker reported as working. |
 | pane-names | stance | A worker's pane and tab are named after its task and worker, not the job ID, which says nothing about the work. `--label` still wins, and the job record is unchanged. |
-| pi-reopen | stance | `send` and Enter in `view` reopen verified Pi conversations after pane closure, so collecting the report does not lose the worker's context. `status` explains refusals. |
+| pi-reopen | stance | `send` and Enter in `view` reopen verified Pi conversations after pane closure. `view` remembers the launch session, CLI operations by job ID find panes across sessions, and `status` explains refusals. |
 | narrow-pane | fix | A prompt a narrow pane wraps mid-word is still recognised as typed. |
 
 ## Files upstream has that this fork changes

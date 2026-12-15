@@ -531,3 +531,85 @@ test("Pi: overlapping sends to an already open pane still both arrive", async (t
   const history = readFileSync(w.file, "utf8");
   for (const text of ["one", "two"]) assert.equal(history.split(`"content":"${text}"`).length, 2);
 });
+
+// Rex hides blocks outside the caller's session, even with a full ID, unless the environment is unscoped.
+async function mixed(t: TestContext, explicit: boolean, busy = false) {
+  const w = await moved(t, explicit, false);
+  const { job, caller, store, rex, script } = w;
+  const other = "ordinary-agy";
+  const job_dir = join(rex.dir, other);
+  mkdirSync(job_dir);
+  store.insert({ ...job, id: other, provider: "agy", native_session_id: null, parent_block: caller.blockId, job_dir });
+  if (busy)
+    writeFileSync(join(rex.dir, "pi.mjs"), PI.replace("handlers.agent_start();", "handlers.agent_start(); return;"));
+  const block = JSON.parse(await w.send("continue")).block_id;
+  assert.equal(rex.read().blocks[block]?.session, w.parent.sessionId);
+  renameSync(rex.rexBin, `${rex.rexBin}.original`);
+  script(
+    "rex",
+    `if [ -n "$REX_BLOCK$REX_SESSION" ] && [ "$1" = block ]; then
+  case "$*" in *${block}*) exit 3;; esac
+fi
+exec "${rex.rexBin}.original" "$@"`,
+  );
+  return { ...w, block, other };
+}
+
+for (const explicit of [true, false]) {
+  test(`mixed wait keeps a live ${explicit ? "explicit" : "ordinary"} Pi running across sessions`, async (t) => {
+    const { job, cli, store, other } = await mixed(t, explicit, true);
+    for (const ids of [[job.id], [job.id, other]]) {
+      await assert.rejects(cli("wait", ...ids, "--timeout", "1s"), { code: 124 });
+      assert.equal(store.get(job.id).status, "running");
+      assert.equal(store.get(job.id).finished_at, null);
+    }
+  });
+}
+
+for (const action of ["cleanup --done", "cleanup", "cancel"]) {
+  test(`${action} closes the actual cross-session pane, not just its job row`, async (t) => {
+    const { job, block, cli, rex, other, store } = await mixed(t, true);
+    if (action === "cancel") {
+      // Exercise a non-reopenable worker too: a single ID must work regardless of provider.
+      store.update(job.id, { provider: "agy", parent_block: job.parent_block });
+      assert.equal(JSON.parse(await cli("cancel", job.id)).status, "cancelled");
+    } else {
+      if (action === "cleanup --done") await cli("wait", job.id, "--timeout", "5s");
+      const result = JSON.parse(await cli(...action.split(" "), job.id, other));
+      assert.equal(result[0].pane, "closed");
+      assert.equal(store.get(job.id).block_id, null);
+    }
+    assert.equal(rex.read().blocks[block]?.closed, true);
+  });
+}
+
+test("view --all retains the ordinary Pi launch session after the parent closes", async (t) => {
+  const { job, cli, rex, env, parent, status } = await closed(t, ["--tools", "read"]);
+  const sibling = rex.addSession("sibling");
+  rex.update((world) => {
+    world.blocks[sibling.blockId]!.session = parent.sessionId;
+    world.sessions[parent.sessionId]!.windows.push(...world.sessions[sibling.sessionId]!.windows);
+    world.sessions[parent.sessionId]!.active = sibling.windowId;
+    delete world.sessions[sibling.sessionId];
+    world.blocks[parent.blockId]!.closed = true;
+  });
+  env.REX_BLOCK = sibling.blockId;
+  assert.equal((await status()).reopen.available, true);
+  assert.match(await cli("view", "--all", "--once"), /remember/);
+  assert.doesNotMatch(await cli("view", "--all", "--session", rex.addSession("other").sessionId, "--once"), /remember/);
+  assert.equal(JSON.parse(readFileSync(join(job.job_dir, "launch.json"), "utf8")).rexSession, parent.sessionId);
+});
+
+test("an unreadable brief before opening does not fence a subsequent Pi retry", async (t) => {
+  const { job, rex, send, status, untouched } = await closed(t);
+  const brief = join(job.job_dir, "brief.md");
+  mkdirSync(brief);
+  await assert.rejects(send(), /EISDIR.*not sent/);
+  assert.ok(!rex.calls().some(({ args }) => ["split", "window"].includes(args[0]!) || args.includes("session.create")));
+  untouched();
+  rmSync(brief, { recursive: true });
+  writeFileSync(brief, "restored");
+  assert.equal(existsSync(join(job.job_dir, "reopening")), false);
+  assert.equal((await status()).reopen.available, true);
+  assert.ok(JSON.parse(await send("retry")).block_id);
+});

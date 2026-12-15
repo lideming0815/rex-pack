@@ -74,8 +74,9 @@ async function prepare(ctx: Ctx, job: Job, offline = false) {
     if (state === "unknown") throw new Error(unreachable);
     if (state === "open") throw new Error(`session is open elsewhere in ${other.block_id}; close it before retrying`);
   }
-  const worker = await adapter(job)!.prepare(job, job.native_session_id);
-  return { ...worker, ...(await placement(ctx, job, worker.rexSession)) };
+  const { command, args, ready, rexSession } = await adapter(job)!.prepare(job, job.native_session_id);
+  const { rex, pane } = await placement(ctx, job, rexSession);
+  return { rex, ready, pane: { dir: job.workdir, label: paneName(job), command, args, ...pane, resume: true } };
 }
 
 export async function reopenStatus(ctx: Ctx, job: Job, offline: boolean) {
@@ -112,11 +113,11 @@ async function reopen(ctx: Ctx, job: Job) {
   const release = await layoutLock(ctx);
   let block: string | undefined;
   try {
-    const { command, args, ready, rex, pane } = await prepare(ctx, job);
+    const { ready, rex, pane } = await prepare(ctx, job);
     if (stopped(ctx, job)) throw new Error("job was stopped; launch a new job");
     writeFileSync(opening(job), iso(ctx), { flag: "wx", mode: 0o600 });
     try {
-      const opened = await rex.open({ dir: job.workdir, label: paneName(job), command, args, ...pane, resume: true });
+      const opened = await rex.open(pane);
       if (
         !opened.startsWith("block:") ||
         opened === pane.anchor ||

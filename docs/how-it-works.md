@@ -97,6 +97,7 @@ select pane mode. Folder trust alone never approves project hooks.
 Enter only focuses the conversation; `send` starts a new round with the same job ID.
 Neither retries an interrupted turn or overrides an explicit `cancel` or `cleanup JOB`.
 
+`view --all` keeps an ordinary Pi job in its recorded launch session after both the worker and parent panes close.
 Reopening first uses the original parent window, or a new tab in the recorded Rex session if only the parent closed.
 If that session is gone, `send` uses the verified caller's window and Enter uses the panel's own window.
 Without a verifiable caller, rex-pack opens a separate Rex session rather than guessing from focus or an inherited `REX_BLOCK`.
@@ -227,6 +228,8 @@ Use a full `session:<uuid>` or exact unique label and a full `block:<uuid>`. Wit
 `--block`, the session must contain exactly one pane. Use `--session "$session" --tab`
 for a separate background tab or `--new-session` alone for a fresh session. Save job IDs for
 follow-up outside Rex. Targeting a pane does not give you control of its jobs.
+With job IDs, the CLI looks up each worker across Rex sessions, even in a mixed `wait` or `cleanup`.
+Without IDs, `cleanup` still selects only the current pane's jobs.
 If Rex confirms that the specified parent pane is gone, `resume` opens a tab in the
 recorded session. It cannot recreate a missing session.
 MCP uses `session`, `block`, `tab` and `new_session`. Untargeted HTTP launches still

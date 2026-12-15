@@ -415,9 +415,10 @@ exit 11, instead of waiting); "don't restart it if it crashes" means
   and a bad target fails without a fallback. For explicit CLI targets, `worker_session` records
   the session, `worker_parent` records the split parent and `parent_identity` stays null. Running `recover` in the target session does
   not adopt these jobs. Save their IDs for `wait`, `resume`, `result`, and `cleanup` even outside Rex.
-  Group explicitly targeted CLI job IDs separately from ordinary pane IDs. Run `wait` or `cleanup` once
-  per group, with a reliable parent pane for the ordinary jobs. Stdio keeps the verified
-  caller's ownership. HTTP keeps its existing session scope for listing, recovery, and cleanup.
+  `wait` and `cleanup` can mix job IDs across sessions and worker types.
+  Run inside a Rex pane if the list includes ordinary jobs.
+  Stdio keeps the verified caller's ownership.
+  HTTP keeps its existing session scope for listing, recovery, and cleanup.
   If the sandbox denies access to the Rex socket, use the parent's normal approval flow.
 
 ## Worktrees

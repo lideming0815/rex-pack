@@ -25,6 +25,7 @@ After `result` closed the pane, `send` recovered the original passphrase, Enter 
 After killing the launch session, explicitly placed and ordinary jobs recovered their passphrases in the new caller's window.
 With only the parent closed, an ordinary job launched without `REX_SESSION` reopened in a new tab of the original session.
 Enter from another session focused the restored pane without changing the conversation file, and an explicitly placed job with no caller reopened in a dedicated session.
+A mixed `wait` on a reopened Pi in another session and a local fake worker timed out with Pi still running, then returned both reports' `done` states; `cleanup --done` closed both panes.
 A second Pi in the same directory was identified by `program_resume_records` and blocked the reopen.
 The test limited Rex block discovery to isolated sessions and simulated an unreachable Rex CLI without stopping the server.
 Preview, mixed versions and remote transports were not exercised for this feature.
