@@ -56,7 +56,7 @@ async function placement(ctx: Ctx, job: Job, rexSession: string | null) {
   return { rex: fresh, pane: { anchor: "" } };
 }
 
-async function prepare(ctx: Ctx, job: Job, offline = false) {
+async function prepare(ctx: Ctx, job: Job, offline = false, closingBlock?: string) {
   if (stopped(ctx, job)) throw new Error("this job was stopped; launch a new job");
   if (!job.native_session_id) throw new Error("no original session ID was recorded; launch a new job");
   if (!job.sent_at) throw new Error("the original brief was never sent; launch a new job");
@@ -75,15 +75,15 @@ async function prepare(ctx: Ctx, job: Job, offline = false) {
     if (state === "unknown") throw new Error(unreachable);
     if (state === "open") throw new Error(`session is open elsewhere in ${other.block_id}; close it before retrying`);
   }
-  const { command, args, ready, rexSession } = await adapter(job)!.prepare(job, job.native_session_id);
+  const { command, args, ready, rexSession } = await adapter(job)!.prepare(job, job.native_session_id, closingBlock);
   const { rex, pane } = await placement(ctx, job, rexSession);
   return { rex, ready, pane: { dir: job.workdir, label: paneName(job), command, args, ...pane, resume: true } };
 }
 
-export async function reopenStatus(ctx: Ctx, job: Job, offline: boolean) {
+export async function reopenStatus(ctx: Ctx, job: Job, offline: boolean, closingBlock?: string) {
   if (!canReopen(job)) return {};
   try {
-    await prepare(ctx, job, offline);
+    await prepare(ctx, job, offline, closingBlock);
     return { reopen: { available: true, reason: null } };
   } catch (error) {
     return { reopen: { available: false, reason: errorText(error) } };
@@ -96,8 +96,10 @@ async function waitReady(ctx: Ctx, job: Job, block: string, ready: (block: strin
   while (clock.now() < deadline) {
     if (stopped(ctx, job)) throw new Error("job was stopped; launch a new job");
     const alive = await ctx.rex.alive(block).catch(() => null);
-    if (alive === false)
-      throw new Error("worker exited while reopening; check the original session file and worker settings");
+    if (alive === false || (alive === null && (await paneState(ctx.rex, block)) === "gone"))
+      throw new Error(
+        "worker exited while reopening; check the original launch arguments, session file and worker settings",
+      );
     if (alive === null) throw new Error(unreachable);
     if (ready(block)) {
       const status = await ctx.rex.status(block, { strict: true }).catch(() => null);

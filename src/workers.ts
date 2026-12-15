@@ -8,7 +8,7 @@ import type { HostSpec } from "./protocol/host.ts";
 import type { Job } from "./store.ts";
 import { isExecutableFile, resolveCommand, searchPath } from "./sys/process.ts";
 
-import { PI_REX_STATUS, preparePi, savePiLaunch } from "./transports/pi-reopen.ts";
+import { PI_REX_STATUS, piReopen } from "./transports/pi-reopen.ts";
 
 export const CLAUDE_WORKER = fileURLToPath(new URL("../libexec/claude-worker", import.meta.url));
 export type Kind = "claude" | "codex" | "grok" | "gemini" | "muse";
@@ -35,10 +35,15 @@ interface Adapter {
   /** Flags that start the CLI on a session ID rex-pack chose, so the job records which session it is. */
   sessionArgs?: (id: string) => string[];
   reopen?: {
+    app: string;
+    armInput(job: Job, command: string): void;
+    keepReport(job: Job): void;
+    keepOpenReason(job: Job): Promise<string | null>;
     save(job: Job, command: string, args: string[], rexSession: string | null): void;
     prepare(
       job: Job,
       id: string,
+      closingBlock?: string,
     ): Promise<{
       command: string;
       args: string[];
@@ -204,7 +209,7 @@ const specs: Record<string, Spec> = {
     saveReplyArgs: (jobDir) => ["--rex-pack-report", join(jobDir, "result.md")],
     neverAsks: true,
     sessionArgs: (id) => ["--session-id", id],
-    reopen: { save: savePiLaunch, prepare: preparePi },
+    reopen: piReopen,
   },
   muse: {
     label: "Muse",

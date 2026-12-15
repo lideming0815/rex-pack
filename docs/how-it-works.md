@@ -116,10 +116,42 @@ Rex resume records identify an open Pi conversation by ID or file, even when Pi 
 Without a usable record, another Pi in the working directory blocks reopening; close it before retrying.
 A manually started Pi outside Rex that opened the file from a different directory may be invisible, so close it first.
 If Rex explicitly rejects a missing target, check the location and retry.
+If the new pane disappears during startup, check the original launch arguments (including extension paths), session file and worker settings before retrying.
 An unconfirmed pane creation leaves a `reopening` file in the job directory to prevent another open.
 Inspect Rex, close any pane left by the attempt and only then remove that file.
 If submission itself was uncertain, inspect the conversation rather than resending the prompt.
 Overlapping sends that found the pane closed cannot both start a follow-up; sends to an open pane retain the usual busy-worker check.
+
+### Closing only the pane for a collected report
+
+Save `command_id` from the job's `done` row in `wait`, read `result JOB --keep`, then run `cleanup JOB --done --if-reopenable COMMAND_ID`.
+Use the ID from the round you collected, not a fresh lookup that might name a follow-up.
+This CLI option takes exactly one job and cannot be combined with `--force`.
+It keeps the job, report, worktree and conversation, and returns the usual cleanup array with `pane` and `reason`.
+A skipped close is `none`, not an error; `unconfirmed` means to inspect Rex before acting.
+
+Under the same lock as `send`, automatic cleanup requires a finished Pi job with no pending send and runs the reopen checks, excluding only the closing pane's own process from the writer check.
+The submitting Enter consumes a one-use command ID in the bundled Pi extension.
+The extension watches raw terminal input, so even a key or paste consumed by another extension marks the round as touched.
+This includes drafts typed while the first answer is arriving and shell commands that have not yet finished.
+Only complete focus, mouse, theme and other known terminal reports are ignored; partial or unknown input keeps the pane open.
+A new Pi run also invalidates the marker, even if an extension started it without a keystroke.
+Retries and continuations after compaction stay in the same run.
+The marker stores the command ID, never the input.
+A later `send` arms its own round; `wait` never clears a touch.
+
+Pi replaces `result.md` for each reply, even when the text repeats.
+When `wait` keeps the report it saves the block, the reply file's identity, size and modification time and the Pi history byte offset in `round-COMMAND_ID.json`.
+A repeated `done` with a summary or an extension appending metadata isn't another message.
+A changed report, new conversation message, later input, missing evidence or unverified live status prevents automatic closure.
+Ordinary closes still use the status timestamp, accepting a late Pi `done` only with evidence for the same untouched round.
+
+Rex reports a shared focus for the active tab of each session, not which app is looking at it.
+The automatic check protects that pane even with no app attached or multiple devices, and skips when focus is unknown.
+Focus inspection and closure are separate Rex commands, so a last-instant focus change can race the close.
+If Pi's main thread is blocked, the guard cannot see input waiting in the terminal until Pi reads it.
+`result` and `run` without `--keep`, and plain `cleanup --done`, don't apply this focus check.
+Closing the last pane can leave an empty session, including after `--new-session`; rex-pack does not destroy sessions.
 
 ## Durability and recovery
 

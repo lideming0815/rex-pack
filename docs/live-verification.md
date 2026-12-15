@@ -46,6 +46,35 @@ A second Pi in the same directory was identified by `program_resume_records` and
 The test limited Rex block discovery to isolated sessions and simulated an unreachable Rex CLI without stopping the server.
 Preview, mixed versions and remote transports were not exercised for this feature.
 
+### Collected Pi pane check
+
+On 2026-12-15 UTC, macOS arm64, Node 26.3.1, Pi 1.10.0 and Rex CLI and Server 1.0.1 (API 31 on both) used scrollback and type, echo, Enter with a local model in an isolated session.
+Two series of 20 fresh jobs each ran `wait` and `result --keep`, then 10 guarded closes, 5 plain `cleanup --done` and 5 `result` closes per series.
+Rex listed zero unexpected open panes in either series.
+The first series did not force a second status.
+In the second a temporary Pi extension emitted a second `done` with a summary after collection, verified in Rex 162 to 377 ms after `finished_at` across all 20 jobs.
+This tests a late status, not which component emits it in a normal installation.
+
+Guarded cleanup skipped the focused pane with multiple apps attached, a question dialog, a running turn, a superseded command and a pane-typed follow-up with identical reply text.
+After a guarded close, `send` reopened the same Pi ID in a different block and recovered the previous code word.
+Rex block discovery was restricted to the test session.
+No app-free live session, preview server or remote transport was tested.
+
+A follow-up check on the same setup delayed `before_agent_start`, ran a 20-second shell command, and typed drafts both during a turn and after collection.
+Before the input guard, all four panes closed even though Pi still needed the input; appending an unrelated extension entry prevented cleanup.
+With the guard, all four stayed open, the submitted prompt reached history once, the shell command finished, both drafts remained visible and the metadata-only case closed.
+A probe saw cursor-position, device-attribute and cell-size replies in Pi's input hook; focus reports only reached the underlying terminal stream.
+After removing a launch extension, `send` identified a worker startup exit rather than a Rex outage.
+Rex confirmed closure for 20 consecutive fresh jobs with guarded cleanup, then `send` recovered the code word and another follow-up in the same pane was eligible for cleanup.
+In a separate overlapping run, the existing writer check kept one pane while another Pi shared its directory; guarded cleanup succeeded after the other Pi exited.
+Three injected late summaries still allowed `cleanup --done`, guarded cleanup and `result` to close their respective panes.
+
+A second follow-up kept a pasted draft consumed by an earlier extension and a `sendUserMessage` paused in `before_agent_start`.
+The latter reached history once whether the pausing handler ran before or after the status extension's handler.
+A long follow-up, resize, focus changes, injected wheel reports, light/dark theme changes and batched terminal replies still allowed cleanup.
+A separate check sent a bracketed paste and Enter together in one terminal write, not via the preview server's input API.
+Rex confirmed all 20 consecutive guarded closes, and reopening the last job recovered its code word.
+
 ### Tested combinations
 
 | Date (UTC) | Rex CLI (API) | Rex Server (API) | Detected by doctor (capture / submit) | Coverage |

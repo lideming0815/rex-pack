@@ -14,6 +14,7 @@ import type { Group } from "../../src/view/model.ts";
 import { resolveWorker } from "../../src/workers.ts";
 import { fakeRexCli } from "../helpers/fake-rex-cli.ts";
 import { DIST_CLI } from "../helpers/mcp-harness.ts";
+import { until } from "../helpers/until.ts";
 
 // A Pi CLI with the real status extension. A missing --session-id creates a session; --session cannot.
 const PI = `
@@ -678,3 +679,243 @@ test("an unreadable brief before opening does not fence a subsequent Pi retry", 
   assert.equal((await status()).reopen.available, true);
   assert.ok(JSON.parse(await send("retry")).block_id);
 });
+
+async function collected(t: TestContext) {
+  const w = await closed(t);
+  const { block_id: block, command_id: command } = JSON.parse(await w.send("collect"));
+  const id = w.job.id;
+  await w.cli("wait", id, "--timeout", "10s");
+  const status = (state: string) =>
+    w.rex.setStatus(block, [{ app: "pi", state, msg: "summary", updated_at: "2099-01-01T00:00:00Z" }]);
+  status("done");
+  const cleanup = async (...args: string[]) => JSON.parse(await w.cli("cleanup", id, "--done", ...args))[0];
+  const auto = () => cleanup("--if-reopenable", command);
+  return { ...w, id, block, command, status, cleanup, auto };
+}
+
+for (const action of ["result", "cleanup --done"]) {
+  test(`${action} closes Pi after a second done with a late summary, even with focus`, async (t) => {
+    const { cli, id, block, rex, parent, cleanup } = await collected(t);
+    rex.update((world) => {
+      world.sessions[parent.sessionId]!.windows[0]!.focused = block;
+    });
+    if (action === "result") assert.match(await cli("result", id), /again: collect/);
+    else assert.equal((await cleanup()).pane, "closed");
+    assert.equal(rex.read().blocks[block]?.closed, true);
+  });
+}
+
+test("automatic cleanup needs the collected command, a restorable conversation and verified background focus", async (t) => {
+  const { id, block, auto, command, cli, parent, rex, file, send, store, status, cleanup } = await collected(t);
+  const kept = async (why: RegExp) => {
+    const result = await auto();
+    assert.equal(result.pane, "none");
+    assert.match(result.reason, why);
+    assert.equal(rex.read().blocks[block]?.closed, false);
+  };
+  await assert.rejects(cli("cleanup", id, "--if-reopenable", command), /--done/);
+  await assert.rejects(cli("cleanup", "--done", "--if-reopenable", command), /JOB/);
+  for (const provider of ["claude", "codex"]) {
+    store.update(id, { provider });
+    await kept(/cannot reopen/);
+  }
+  store.update(id, { provider: "pi", status: "waiting" });
+  await kept(/waiting/);
+  store.update(id, { status: "done", pending_command_id: randomUUID() });
+  await kept(/pending/);
+  store.update(id, { pending_command_id: null });
+  for (const state of ["working", "blocked"]) {
+    status(state);
+    await kept(new RegExp(state));
+    assert.match((await cleanup()).reason, new RegExp(state));
+  }
+  status("done");
+  const focus = (target: string | null) =>
+    rex.update((world) => {
+      world.sessions[parent.sessionId]!.windows[0]!.focused = target;
+    });
+  focus(block);
+  await kept(/focused/);
+  focus(null);
+  await kept(/focus/);
+  focus("block:partial");
+  await kept(/focus/);
+  focus(parent.blockId);
+  renameSync(file, `${file}.aside`);
+  await kept(/missing/);
+  renameSync(`${file}.aside`, file);
+  const history = readFileSync(file);
+  assert.equal((await auto()).pane, "closed");
+  assert.deepEqual(readFileSync(file), history);
+  assert.match((await auto()).reason, /closed/);
+  assert.match(await cli("result", id, "--keep"), /again: collect/);
+  const next = JSON.parse(await send("after"));
+  assert.notEqual(next.block_id, block);
+  await cli("wait", id, "--timeout", "10s");
+  assert.match((await auto()).reason, /newer/);
+  assert.equal(rex.read().blocks[next.block_id]?.closed, false);
+  assert.match(await cli("result", id), /again: after/);
+});
+
+test("automatic cleanup excludes only the closing Pi from the check for other writers", async (t) => {
+  const { block, auto, rex, script } = await collected(t);
+  script("ps", "printf '123 pi\\n456 pi\\n'");
+  script("lsof", "echo p456");
+  rex.update((w) => {
+    w.force = [{ prefix: ["block", "call", "-b", block, "process"], code: 0, stdout: '{"child":{"pid":123}}' }];
+  });
+  assert.match((await auto()).reason, /another Pi/);
+  assert.equal(rex.read().blocks[block]?.closed, false);
+  script("ps", "echo '123 pi'");
+  assert.equal((await auto()).pane, "closed");
+});
+
+test("automatic cleanup checks the conversation even before Rex updates its status", async (t) => {
+  const { file, auto, block, rex } = await collected(t);
+  rex.setStatus(block, [{ app: "pi", state: "done" }]);
+  writeFileSync(file, `${JSON.stringify({ type: "message", message: { role: "user", content: "next" } })}\n`, {
+    flag: "a",
+  });
+  assert.match((await auto()).reason, /changed conversation/);
+  assert.equal(rex.read().blocks[block]?.closed, false);
+});
+
+test("a pane-typed turn with identical text is not another status for the collected report", async (t) => {
+  const { job, id, block, rex, cli, auto, cleanup, status } = await collected(t);
+  const path = join(job.job_dir, "result.md");
+  writeFileSync(`${path}.tmp`, readFileSync(path));
+  renameSync(`${path}.tmp`, path);
+  status("done");
+  assert.match((await auto()).reason, /newer/);
+  assert.match((await cleanup()).reason, /newer/);
+  assert.match(await cli("result", id), /again: collect/);
+  assert.equal(rex.read().blocks[block]?.closed, false);
+});
+
+// After the first Enter, park the TUI before Pi starts another agent or writes history.
+async function interactive(t: TestContext, mode: "normal" | "during" | "missed" = "normal") {
+  const { rex, job, cli, send, file } = await closed(t);
+  const script = PI.replace(
+    "handlers.session_start({},ctx);",
+    `
+    let key, submitted=false;
+    ctx.ui={onTerminalInput:fn=>{key=fn}};
+    handlers.session_start({},ctx);`,
+  )
+    .replace(
+      "process.stdout.write(chunk);",
+      `
+      if (submitted || ${mode !== "missed"}) key?.(chunk.toString());
+      process.stdout.write(chunk);
+      if(submitted) return;`,
+    )
+    .replace(
+      "handlers.agent_start();",
+      `handlers.agent_start(); submitted=true; ${mode === "during" ? "key?.('draft');" : ""}`,
+    );
+  writeFileSync(join(rex.dir, "pi.mjs"), script);
+  const { block_id: block, command_id: command } = JSON.parse(await send("collect"));
+  await cli("wait", job.id, "--timeout", "10s");
+  const type = async (text: string) => {
+    await cliRex("", { rexBin: rex.rexBin }).type(block, text);
+    await until(() => rex.screen(block).endsWith(text) || undefined, "Pi received terminal input");
+  };
+  const auto = async () => JSON.parse(await cli("cleanup", job.id, "--done", "--if-reopenable", command))[0];
+  return { rex, job, block, cli, file, type, auto };
+}
+
+for (const [where, text] of [
+  ["before_agent_start", "next prompt\r"],
+  ["a pending shell command", "!sleep 20 && echo FINISHED\r"],
+  ["an unsent draft", "draft"],
+  ["a draft typed during the first turn", ""],
+] as const) {
+  test(`automatic cleanup preserves ${where} even with the previous done status`, async (t) => {
+    const { rex, job, block, cli, type, auto } = await interactive(t, text ? "normal" : "during");
+    if (text) await type(text);
+    rex.setStatus(block, [{ app: "pi", state: "done", updated_at: "2099-01-01T00:00:00Z" }]);
+    const skipped = await auto();
+    assert.equal(skipped.pane, "none");
+    assert.match(skipped.reason, /input/);
+    assert.equal(JSON.parse(await cli("cleanup", job.id, "--done"))[0].pane, "none");
+    assert.match(await cli("result", job.id), /again: collect/);
+    assert.equal(rex.read().blocks[block]?.closed, false);
+  });
+}
+
+test("metadata appended after collection and terminal notifications don't count as input", async (t) => {
+  const { file, type, auto } = await interactive(t);
+  writeFileSync(file, `${JSON.stringify({ type: "custom", customType: "note", data: { ok: true } })}\n`, { flag: "a" });
+  for (const event of [
+    "\x1b[I",
+    "\x1b[O",
+    "\x1b[<0;10;1M",
+    "\x1b[21;1R",
+    "\x1b[?62;22c",
+    "\x1b[6;16;8t",
+    "\x1b[>1;0;0c",
+    "\x1b[?7u",
+    "\x1b]11;rgb:ff/ff/ff\x1b\\",
+  ])
+    await type(event);
+  assert.equal((await auto()).pane, "closed");
+});
+
+test("a missing input receipt cannot be armed by pressing Enter after collection", async (t) => {
+  const { type, auto } = await interactive(t, "missed");
+  await type("\r");
+  const result = await auto();
+  assert.equal(result.pane, "none");
+  assert.match(result.reason, /cannot verify/);
+});
+
+for (const gone of [true, false]) {
+  test(`Pi startup loss: ${gone ? "vanished pane" : "Rex outage"} is diagnosed before prompting`, async (t) => {
+    const { rex, send, script, untouched } = await closed(t);
+    renameSync(rex.rexBin, `${rex.rexBin}.original`);
+    script(
+      "rex",
+      `case "$1 $2" in
+      split*) touch '${rex.dir}/opened';;
+      'block call'|'block inspect') if [ -e '${rex.dir}/opened' ]; then exit ${gone ? 3 : 1}; fi;;
+    esac
+    exec "${rex.rexBin}.original" "$@"`,
+    );
+    await assert.rejects(send(), gone ? /exited while reopening.*arguments/ : /Rex is unreachable/);
+    untouched();
+  });
+}
+
+for (const [scenario, after, expected] of [
+  ["an earlier extension consumes a paste", `process.stdin.emit('data', '\\x1b[200~draft\\x1b[201~')`, "none"],
+  ["an extension starts another run without keys", `handlers.before_agent_start?.({},ctx)`, "none"],
+  ["extension input waits in an earlier startup hook", `handlers.input?.({source:'extension'},ctx)`, "none"],
+  ["a partial terminal reply arrives", `process.stdin.emit('data', '\\x1b[?')`, "none"],
+  ["a key follows a focus report", `process.stdin.emit('data', '\\x1b[Ix')`, "none"],
+  [
+    "a retry and combined terminal reports",
+    `process.stdin.emit('data', '\\x1b[I\\x1b[?997;1n\\x1b[<64;1;2M\\x1b[O')`,
+    "closed",
+  ],
+] as const) {
+  test(`automatic cleanup after ${scenario}`, async (t) => {
+    const { rex, job, cli, send } = await closed(t);
+    const script = PI.replace(
+      "handlers.session_start({},ctx);",
+      `let key, settled=false; ctx.ui={onTerminalInput:fn=>{key=fn}}; handlers.session_start({},ctx);`,
+    )
+      .replace("process.stdout.write(chunk);", `if(settled) return; key?.(String(chunk)); process.stdout.write(chunk);`)
+      .replace(
+        "handlers.agent_start();",
+        `handlers.before_agent_start?.({},ctx);
+        handlers.agent_start(); handlers.agent_end({}); handlers.agent_start();`,
+      )
+      .replace("status('done');", `settled=true; ${after}; status('done');`);
+    writeFileSync(join(rex.dir, "pi.mjs"), script);
+    const { command_id: command, block_id: block } = JSON.parse(await send("collect"));
+    await cli("wait", job.id, "--timeout", "10s");
+    const [result] = JSON.parse(await cli("cleanup", job.id, "--done", "--if-reopenable", command));
+    assert.equal(result.pane, expected, JSON.stringify(result));
+    assert.equal(rex.read().blocks[block]?.closed, expected === "closed");
+  });
+}

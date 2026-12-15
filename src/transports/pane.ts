@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { LegacyHostError } from "../host/state.ts";
 import {
   briefPath,
-  keepReport,
   paneName,
   reportPath,
   resultPath,
@@ -35,7 +34,7 @@ import {
 } from "../lifecycle.ts";
 import { Failure } from "../protocol/session.ts";
 import { providerFor } from "../providers/registry.ts";
-import { paneState, type Rex, type StatusRecord } from "../rex.ts";
+import { BLOCK_ID, paneState, type Rex, SESSION_ID, type StatusRecord } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { trustProblem, workerSettings } from "../trust.ts";
 import { adapters, type Worker } from "../workers.ts";
@@ -64,6 +63,19 @@ function reportedFailure(path: string): Failure | null {
   } catch {
     return null;
   }
+}
+
+async function paneFocused(rex: Rex, block: string): Promise<boolean | null> {
+  const home = await rex.inspect?.(block);
+  if (home?.status !== "open" || !home.windowId || !SESSION_ID.test(home.sessionId ?? "")) return null;
+  const session = await rex.inspectSession?.(block);
+  if (
+    session?.status !== "open" ||
+    session.sessionId !== home.sessionId ||
+    !BLOCK_ID.test(session.focusedBlockId ?? "")
+  )
+    return null;
+  return session.focusedBlockId === block;
 }
 
 export class PaneTransport {
@@ -154,11 +166,16 @@ export class PaneTransport {
     return job;
   }
 
-  async send(job: Job, text: string, _commandId?: string): Promise<{ turn: null; sentAt: number }> {
+  async send(job: Job, text: string, commandId?: string): Promise<{ turn: null; sentAt: number }> {
     if (!job.block_id) throw new Error(`job ${job.id} has no pane`);
-    const kind = adapters[job.provider]?.kind;
+    const adapter = adapters[job.provider];
     const stopped = () => this.isStopped(job.id);
-    const sentAt = await send(this.rex, job.block_id, text, kind, this.clock, stopped, this.dispatch(job.id));
+    const dispatch: Dispatch = (work) =>
+      this.dispatch(job.id)(async () => {
+        if (commandId) adapter?.reopen?.armInput(job, commandId);
+        return work();
+      });
+    const sentAt = await send(this.rex, job.block_id, text, adapter?.kind, this.clock, stopped, dispatch);
     return { turn: null, sentAt };
   }
 
@@ -171,7 +188,7 @@ export class PaneTransport {
     const commandId = randomUUID();
     const fresh = { finished_at: null, failure: null, detail, speed: null, speed_note: null };
     if (!followUp) {
-      const { sentAt } = await this.send(job, text);
+      const { sentAt } = await this.send(job, text, commandId);
       const sent = ctx.store.updateIf(
         job.id,
         { turn: job.turn, maxSeq: job.event_seq },
@@ -199,7 +216,7 @@ export class PaneTransport {
     try {
       restoreReport = setAsideReport(job);
       instruction = saveInstruction(job, text);
-      ({ sentAt } = await this.send(pending, instruction.prompt));
+      ({ sentAt } = await this.send(pending, instruction.prompt, commandId));
     } catch (error) {
       if (!enterMayHaveLanded(error)) {
         restoreReport?.();
@@ -291,8 +308,8 @@ export class PaneTransport {
       const detail = status === "blocked" ? (job.detail ?? outcome.detail) : outcome.detail;
       return { ...position, status, detail, stale: true };
     }
-    const savesReply = adapters[job.provider]?.saveReplyArgs !== undefined;
-    if (outcome.status === "done" && savesReply && hasResult() && isCurrent?.()) keepReport(job);
+    const reopen = adapters[job.provider]?.reopen;
+    if (outcome.status === "done" && reopen && hasResult() && isCurrent?.()) reopen.keepReport(job);
     const captured = await saveScreen(this.rex, job, job.block_id);
     if (outcome.status === "done" && !hasResult()) {
       return { ...position, status: "no_result", detail: `the turn ended without writing ${report}` };
@@ -369,8 +386,10 @@ export class PaneTransport {
     }
   }
 
-  async stop(job: Job): Promise<"closed" | "unconfirmed"> {
+  async stop(job: Job, _epoch?: number, automatic = false): Promise<"closed" | "unconfirmed"> {
     if (!job.block_id) return "closed";
+    // Wait saved the screen. Don't delay a focus-checked close with another capture.
+    if (automatic) return closePane(this.rex, job.block_id, this.clock);
     const state = await paneState(this.rex, job.block_id);
     if (state === "gone") return "closed";
     if (state === "unknown") return "unconfirmed";
@@ -382,13 +401,28 @@ export class PaneTransport {
     return `asked Rex to close ${job.block_id}, but it is still listed; it may still be running`;
   }
 
-  async canClose(_ctx: Ctx, job: Job, _observed: Job, open: boolean): Promise<boolean> {
-    if (!open) return true;
+  async keepOpenReason(ctx: Ctx, job: Job, _observed: Job, open: boolean, automatic: boolean): Promise<string | null> {
+    if (!open || !job.block_id) return null;
+    if (automatic) {
+      const { reopen } = await reopenStatus(ctx, job, false, job.block_id);
+      if (!reopen?.available) return reopen?.reason ?? "cannot verify reopening";
+    }
     const live = await this.live(job);
-    if (live?.alive === null) return false;
-    if (!live?.alive) return true;
-    const busy = !live.state || live.state === "working" || live.state === "blocked";
-    return !busy && !(Date.parse(live.updated_at ?? "") > Date.parse(job.finished_at ?? ""));
+    if (live?.alive === null) return "cannot verify the worker process";
+    if (!live?.alive) return automatic ? "worker process is not running" : null;
+    if (!live.state) return "cannot verify the worker status";
+    if (live.state === "working" || live.state === "blocked") return `worker is ${live.state}`;
+    const later = Date.parse(live.updated_at ?? "") > Date.parse(job.finished_at ?? "");
+    if (!automatic && !later) return null;
+    const adapter = adapters[job.provider]?.reopen;
+    if (!adapter || job.status !== "done" || live.state !== "done" || live.app !== adapter.app)
+      return automatic ? "cannot confirm the worker is done" : "worker status changed after completion";
+    if (automatic) {
+      const focused = await paneFocused(this.rex, job.block_id);
+      if (focused === null) return "cannot verify Rex focus";
+      if (focused) return "worker pane is focused";
+    }
+    return adapter.keepOpenReason(job);
   }
 
   async catchUp(_ctx: Ctx, job: Job): Promise<Job> {

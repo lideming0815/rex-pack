@@ -43,12 +43,9 @@ const records = z.object({
 export const canIdentifyPi = (env: NodeJS.ProcessEnv) => probeTerminal("program_resume_records", { env });
 
 /** Pi can open an absolute session path even when the process was started from a different directory. */
-async function checkRecords(pids: Set<number>, id: string) {
+async function checkRecords(pids: Set<number>, id: string, closingBlock?: string) {
   const { REX_SESSION: _s, REX_BLOCK: _b, ...env } = process.env;
-  if (!(await canIdentifyPi(env))) return;
   const opts = { env, timeoutMs: 5000 };
-  const listed = await run(["block", "ls", "-A", "-q", "--short=false", "--autostart=false"], undefined, opts);
-  if (listed.code !== 0) throw new Error("cannot list Rex panes; check the connection before retrying");
   const call = async (block: string, method: string) => {
     const r = await run(["block", "call", "-b", block, method, "--autostart=false"], undefined, opts);
     try {
@@ -57,6 +54,13 @@ async function checkRecords(pids: Set<number>, id: string) {
       return null;
     }
   };
+  if (closingBlock) {
+    const self = processes.safeParse(await call(closingBlock, "process")).data;
+    if (self?.child) pids.delete(self.child.pid);
+  }
+  if (!pids.size || !(await canIdentifyPi(env))) return;
+  const listed = await run(["block", "ls", "-A", "-q", "--short=false", "--autostart=false"], undefined, opts);
+  if (listed.code !== 0) throw new Error("cannot list Rex panes; check the connection before retrying");
   const check = async (block: string) => {
     const info = processes.safeParse(await call(block, "process")).data;
     if (![info?.child, info?.foreground].some((p) => p && pids.has(p.pid))) return;
@@ -77,10 +81,10 @@ async function checkRecords(pids: Set<number>, id: string) {
   for (let i = 0; i < blocks.length && pids.size; i += 8) await Promise.all(blocks.slice(i, i + 8).map(check));
 }
 
-export async function checkPiWriters(dir: string, id: string) {
+export async function checkPiWriters(dir: string, id: string, closingBlock?: string) {
   const pids = piPids();
   if (!pids.size) return;
-  await checkRecords(pids, id);
+  await checkRecords(pids, id, closingBlock);
   if (pids.size && sharesDirectory(dir, [...pids]))
     throw new Error(
       "another Pi may have the session open elsewhere; check other Pi processes in the working directory",

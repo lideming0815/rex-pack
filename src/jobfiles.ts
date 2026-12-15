@@ -98,11 +98,12 @@ export function setAsideReport(job: RoundFiles): () => void {
 }
 
 /** For `reportPath`: a person may go on in the pane of a finished round, and Pi saves the reply to that as well. */
-export function keepReport(job: RoundFiles): void {
+export function keepReport(job: RoundFiles): boolean {
   try {
     copyFileSync(resultPath(job), keptPath(job), constants.COPYFILE_EXCL);
+    return true;
   } catch {
-    return;
+    return false;
   }
 }
 

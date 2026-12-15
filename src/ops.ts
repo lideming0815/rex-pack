@@ -502,7 +502,7 @@ export async function resumeJob(ctx: Ctx, id: string, opts: ResumeJobOptions = {
 /** Close panes and remove worktrees rex-pack made (with `done`, close settled panes and keep worktrees). */
 export async function cleanupJobs(
   ctx: Ctx,
-  opts: { jobs?: string[]; done?: boolean; force?: boolean } = {},
+  opts: { jobs?: string[]; done?: boolean; force?: boolean; ifReopenable?: string } = {},
 ): Promise<{ results: CleanupResult[]; incomplete: boolean }> {
   const ids =
     opts.jobs ??
@@ -521,7 +521,7 @@ export async function cleanupJobs(
     ]);
   };
   if (opts.done) {
-    for (const id of ids) results.push(await clean(id, () => cleanupDone(ctx, id)));
+    for (const id of ids) results.push(await clean(id, () => cleanupDone(ctx, id, opts.ifReopenable)));
     return { results, incomplete: results.some((r) => r.pane === "unconfirmed") };
   }
   for (const id of ids) results.push(await clean(id, () => cleanup(ctx, id, forced)));
