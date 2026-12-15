@@ -194,7 +194,10 @@ through the MCP `wt` tool (`list`, `create`, `cleanup`, `cleanup_merged`).
 rex-pack is a small CLI your agent calls. It doesn't run models or hold credentials. Rex does the
 heavy lifting, and rex-pack uses its tools to run the pack:
 
-- **`rex split`** opens each worker's pane beside yours.
+- **`rex split`** opens each worker's pane beside yours by default.
+  Set `rex-pack config set layout.checkoutTabs true` to keep your pane full size and group workers in background tabs by Git checkout.
+  Existing launch commands still work, including `--session` with `--block`.
+  See [worker placement](docs/how-it-works.md#worker-placement) for reopening and explicit tabs.
 - **Rex's program status** lets every agent report what it's doing: working, done, blocked, or
   waiting on you. That's how rex-pack knows a job is finished without guessing from the screen.
 - **`rex events`** streams those status changes, so `wait` doesn't have to poll.

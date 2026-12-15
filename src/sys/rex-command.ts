@@ -60,6 +60,26 @@ export async function probeTerminal(method: terminal.TerminalMethod, opts: RunOp
   }
 }
 
+// API 31 is the oldest verified connection for a labelled, unfocused window with a labelled shell.
+export async function canOpenCheckoutTab(opts: RunOptions, versions?: Awaited<ReturnType<typeof rexVersions>>) {
+  const { cli, server } = versions ?? (await rexVersions(opts));
+  return (
+    (cli?.apiRevision ?? 0) >= 31 &&
+    (server?.apiRevision ?? 0) >= 31 &&
+    (await probeTerminal("session.new_window", opts)) === true
+  );
+}
+
+export function listSessionBlocks(sid: string, opts: RunOptions) {
+  return run(["block", "ls", "-s", sid, "--autostart=false", "-q", "--short=false"], undefined, opts);
+}
+
+export async function sessionBlocks(sid: string, opts: RunOptions) {
+  const r = await listSessionBlocks(sid, opts);
+  if (r.code !== 0) throw new Error("Cannot list worker panes in the target Rex session");
+  return new Set(r.stdout.split("\n").filter((id) => id.startsWith("block:")));
+}
+
 const version = z.object({
   rex_version: z
     .string()

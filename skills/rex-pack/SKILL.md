@@ -17,15 +17,19 @@ the client resets its timer on progress and allows enough total time. Each tool 
 `send`, `resume`, `recover`, `approve`, `deny`, `answer`, `cancel`, `cleanup`, `ls`, `workers`,
 `config`, `playbooks`, `usage`, `prune`, `wt`, `stack`, plus a read-only `help` tool that returns this guide for clients without MCP resource support), so the guidance below applies with flags as arguments.
 
-**Worker placement for all playbooks.** Keep the main pane on the left and stack workers on
-the right in the same window and session. With a reliable parent, launch normally. With a
-shared backend such as Codex, never guess from focus, `rex whoami`, `REX_BLOCK` or `REX_SESSION`.
+**Worker placement for all playbooks.** By default workers stack to the right of the main pane.
+With `layout.checkoutTabs` enabled, workers open in background tabs by checkout in the same session, including on reopen.
+Use the same commands and verified parent in both modes.
+With a reliable parent, launch normally.
+With a shared backend such as Codex, never guess from focus, `rex whoami`, `REX_BLOCK` or `REX_SESSION`.
 Use the user's full session ID or exact unique label and full parent `block:<uuid>`.
 Ask for missing IDs when ambiguous. For MCP `launch` and `run`, pass `session` and `block`
 on every call. A session alone works only with one pane. Reuse the same parent across workers.
 Verify the returned worker `block_id` and parent with `rex block inspect ID --json` when
-available. Compare `session_id` and `block.window_id`, then check the right column with
-`rex session inspect SESSION --json`. Stop if placement is wrong. Only on request use
+available.
+Compare `session_id` and check `rex session inspect SESSION --json` for the checkout tab or, by default, the parent's right column.
+Stop if placement is wrong.
+Only on request use
 `session` with `tab: true` instead of `block`, or `new_session: true` alone for a fresh session.
 Stdio requires a verified parent at startup and keeps ownership of the job there.
 
@@ -412,9 +416,10 @@ exit 11, instead of waiting); "don't restart it if it crashes" means
   "$RP" cleanup "$job"
   ```
   Both `launch` and `run` accept these options. An explicit session overrides inherited location,
-  and a bad target fails without a fallback. For explicit CLI targets, `worker_session` records
-  the session, `worker_parent` records the split parent and `parent_identity` stays null. Running `recover` in the target session does
-  not adopt these jobs. Save their IDs for `wait`, `resume`, `result`, and `cleanup` even outside Rex.
+  and a bad target fails without a fallback.
+  For explicit CLI targets, `worker_session` records the session, `worker_parent` records the verified parent when supplied or resolved, and `parent_identity` stays null.
+  Running `recover` in the target session does not adopt these jobs.
+  Save their IDs for `wait`, `resume`, `result`, and `cleanup` even outside Rex.
   `wait` and `cleanup` can mix job IDs across sessions and worker types.
   Run inside a Rex pane if the list includes ordinary jobs.
   Stdio keeps the verified caller's ownership.

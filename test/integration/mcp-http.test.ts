@@ -312,6 +312,27 @@ test("HTTP callers get no parent-folder trust and the server never sends roots/l
   assert.equal(c.rootsAsked(), 0, "roots/list was never sent");
 });
 
+test("checkout tabs: untargeted HTTP workers share the lazy session but not another checkout's tab", async (t) => {
+  const w = world(t);
+  const config = JSON.parse(readFileSync(w.env.REX_PACK_CONFIG!, "utf8"));
+  w.writeConfig({ ...config, layout: { checkoutTabs: true } });
+  const server = await w.serve();
+  const c = await client(server.url);
+  t.after(() => c.close());
+  const launch = (dir: string) => c.ok("launch", { worker: "p", task: "x", trust: true, dir });
+  const first = await launch(w.work);
+  const other = await launch(w.home);
+  const next = await launch(w.work);
+  assert.equal(first.session_id, other.session_id);
+  assert.equal(next.session_id, first.session_id);
+  const blocks = w.rex.read().blocks;
+  const tab = (r: Json) => blocks[r.job.block_id]!.window;
+  assert.notEqual(tab(first), tab(other));
+  assert.equal(tab(first), tab(next));
+  const created = w.rex.calls().find((c) => c.args[2] === "session.create")!;
+  assert.equal(JSON.parse(created.stdin!).initial_windows[0].window_label, "work");
+});
+
 test("the first launch opens a Rex session lazily; session and X-Rex-Block target existing ones", async (t) => {
   const w = world(t);
   const server = await w.serve();

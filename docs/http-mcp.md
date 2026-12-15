@@ -120,9 +120,11 @@ HTTP callers do not need a pre-existing `REX_BLOCK`:
   sessions or open worker panes. (`launch` + `wait` or `run` with `keep: true` leaves panes open;
   default `run` closes settled panes.)
 - **Worker placement:** For `launch` or `run`, supply `session` (full `session:<uuid>` or exact
-  unique label) and `block` (full parent `block:<uuid>`). The first worker splits to the right.
-  Further workers stack below it in the same window with focus unchanged. Reuse the parent ID
-  for every call. Omitting `block` requires a single pane across the entire session.
+  unique label) and `block` (full parent `block:<uuid>`).
+  By default the first worker splits to the right and further workers stack below it without taking focus.
+  With [checkout tabs](how-it-works.md#worker-placement), workers group by checkout in the target or on-demand session instead.
+  Reuse the parent ID for every call.
+  Omitting `block` with `session` requires a single pane across the entire session.
   A missing, ambiguous or mismatched target fails without fallback. Placement grants no
   ownership of jobs from the target pane. Use `session` with `tab: true` and no `block`
   for a dedicated tab. Use `new_session: true` alone for a fresh session. These options

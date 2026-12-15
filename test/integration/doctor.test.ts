@@ -81,6 +81,25 @@ test("doctor reports the legacy path and distinguishes failed discovery from a m
   assert.deepEqual(JSON.parse(run(fake).stdout).capabilities, { activeArea: null, input: null });
 });
 
+test("checkout tabs: doctor checks the window schema and both revisions", (t) => {
+  const fake = fakeRexCli(t, { force: [cli, server] });
+  assert.match(run(fake, false).stdout, /Checkout tabs +Available/);
+  const prefix = ["api", "describe", "session.new_window"];
+  const partial = { invoke: { method: prefix[2] }, input_schema: { properties: { layout: {} } } };
+  for (const forced of [
+    { prefix, code: 3, stdout: "", stderr: 'API method "session.new_window" not found' },
+    { prefix, code: 0, stdout: JSON.stringify(partial) },
+    { prefix, code: 0, stdout: "not JSON" },
+    identity(["version"], "1.0.1", 30),
+    identity(["server", "status"], "1.0.1", 30),
+  ]) {
+    fake.update((w) => {
+      w.force = [forced, cli, server];
+    });
+    assert.match(run(fake, false).stdout, /Checkout tabs +Unavailable/);
+  }
+});
+
 test("doctor exits 1 without leaking raw output when server or CLI is unavailable", (t) => {
   const fake = fakeRexCli(t, { force: [cli, { ...server, code: 1, stderr: "sensitive-output" }] });
   const result = run(fake);

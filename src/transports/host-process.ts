@@ -13,6 +13,7 @@ import {
 } from "../host/state.ts";
 import { saveScreen } from "../jobfiles.ts";
 import type { LaunchOutcome, LaunchSpec, TurnOutcome } from "../lifecycle.ts";
+import type { Placement } from "../placement.ts";
 import {
   HostSpec,
   type InterruptionReason,
@@ -71,9 +72,7 @@ export type ResumeOutcome =
       /** The caller's deadline passed or it went away before anything changed. */
       ended?: "deadline" | "aborted";
     };
-interface ResumeOpen {
-  anchor: string;
-  split: "right" | "below";
+interface ResumeOpen extends Placement {
   session?: string;
   opened: (block: string, epoch: number) => void;
   timeoutMs?: number;
@@ -83,14 +82,14 @@ interface ResumeOpen {
   ended?: () => "deadline" | "aborted" | null;
 }
 
-type Placement = Pick<ResumeOpen, "anchor" | "split" | "session" | "opened" | "signal"> & { deadline: () => number };
+type HostPlacement = Placement & Pick<ResumeOpen, "session" | "opened" | "signal"> & { deadline: () => number };
 type Opened =
   | { block: string; deadline: number; result: Readiness }
   | { block: string | null; error: ReturnType<typeof crashed> };
 
 export class HostProcess extends HostChannel {
   async launch(job: Job, spec: LaunchSpec): Promise<LaunchOutcome> {
-    const { worker, anchor, split, opened, trust, trustHooks, timeoutMs, located } = spec;
+    const { worker, trust, trustHooks, timeoutMs, located } = spec;
     try {
       const provider = worker.adapter.structured;
       if (!provider) throw new Error(`${worker.adapter.label} has no structured transport`);
@@ -148,7 +147,7 @@ export class HostProcess extends HostChannel {
       writeFileSync(file, `${JSON.stringify(hostSpec)}\n`, { mode: 0o600, flag: "wx" });
       writeFileSync(join(hostDir, "token"), `${randomBytes(32).toString("hex")}\n`, { mode: 0o600, flag: "wx" });
       const deadline = () => Date.now() + (timeoutMs ?? 90_000);
-      const run = await this.openAndAwait(job, file, settings.workdir, 1, { anchor, split, deadline, opened });
+      const run = await this.openAndAwait(job, file, settings.workdir, 1, { ...spec, deadline });
       if ("error" in run) return { ok: false, block: run.block, status: "error", ...run.error };
       const { result } = run;
       if (result.state === "ready") {
@@ -168,10 +167,10 @@ export class HostProcess extends HostChannel {
   }
 
   /** Open a host pane on `file` and wait for its epoch to be ready; a throw comes back with the pane's screen saved. */
-  private async openAndAwait(job: Job, file: string, dir: string, epoch: number, o: Placement): Promise<Opened> {
+  private async openAndAwait(job: Job, file: string, dir: string, epoch: number, o: HostPlacement): Promise<Opened> {
     let block: string | null = null;
     try {
-      block = await this.openHost(job, dir, file, o.anchor, o.split, epoch, o.session);
+      block = await this.openHost(job, dir, file, o, epoch, o.session);
       o.opened(block, epoch);
       const deadline = o.deadline();
       const result = await this.awaitReady(job, block, epoch, deadline, o.signal);
@@ -188,7 +187,7 @@ export class HostProcess extends HostChannel {
    * the new epoch and plan; the new host claims the epoch itself.
    */
   async takeover(job: Job, plan: ResumePlan, open: ResumeOpen): Promise<ResumeOutcome> {
-    const { anchor, split, session, opened, timeoutMs, deadline: until, signal, ended } = open;
+    const { timeoutMs, deadline: until, signal, ended } = open;
     const hostDir = this.directory(job);
     const none = { ok: false as const, block: null, epoch: null, status: "error" as const };
     const refuse = (detail: string, held = false): ResumeOutcome => ({ ...none, held, detail });
@@ -239,7 +238,7 @@ export class HostProcess extends HostChannel {
     if (late) return late;
     writeFileAtomic(file, `${JSON.stringify(next)}\n`, 0o600);
     const deadline = () => until ?? Date.now() + (timeoutMs ?? 90_000);
-    const place = { anchor, split, ...(session ? { session } : {}), deadline, opened, ...(signal ? { signal } : {}) };
+    const place = { ...open, deadline };
     const run = await this.openAndAwait(job, file, next.workdir, epoch, place);
     const { block } = run;
     const base = { ok: false as const, block, epoch, held: false };

@@ -8,7 +8,7 @@ import { questionRule, reportRule, resultPath, screenPath } from "./jobfiles.ts"
 import type { HostSpec, InterruptionReason, LogEvent, PendingRequest } from "./protocol/host.ts";
 import type { Failure } from "./protocol/session.ts";
 import { evaluateResume, type ResumeDecision } from "./resume.ts";
-import { paneState, type Rex, raceRead } from "./rex.ts";
+import { type OpenPane, paneState, type Rex, raceRead } from "./rex.ts";
 import type { Job, JobStatus, Store } from "./store.ts";
 import { takeLock } from "./sys/locks.ts";
 import { CLI_DEFAULT, type Worker } from "./workers.ts";
@@ -44,7 +44,7 @@ export interface Ctx {
   via?: "mcp";
 }
 
-export interface LaunchSpec {
+export interface LaunchSpec extends Pick<OpenPane, "checkout"> {
   worker: Worker;
   anchor: string;
   split: "right" | "below";

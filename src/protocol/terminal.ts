@@ -12,11 +12,37 @@ const terminalArgs = {
   input: properties({ parts: z.object({ items: properties({ paste: z.object({}), key: z.object({}) }) }) }),
 };
 
-export type TerminalMethod = keyof typeof terminalArgs | "program_resume_records";
+export type TerminalMethod = keyof typeof terminalArgs | "program_resume_records" | "session.new_window";
 
-export const methodName = (method: TerminalMethod) => `com.superlogical.terminal.${method}`;
+export const methodName = (method: TerminalMethod) =>
+  method === "session.new_window" ? method : `com.superlogical.terminal.${method}`;
+
+const windowFields = ["session_id", "window_label", "layout", "focus"] as const;
+const nullable = (type: "object" | "boolean") =>
+  z.object({
+    type: z.union([
+      z.literal(type),
+      z.tuple([z.literal("null"), z.literal(type)]),
+      z.tuple([z.literal(type), z.literal("null")]),
+    ]),
+  });
+const windowSchema = z.object({
+  properties: z.object({
+    session_id: z.object({ type: z.literal("string") }),
+    window_label: z.object({ type: z.literal("string") }),
+    layout: nullable("object"),
+    focus: nullable("boolean"),
+  }),
+  required: z.array(z.enum(windowFields)).optional(),
+});
 
 export function supports(method: TerminalMethod, value: unknown): boolean | undefined {
+  if (method === "session.new_window") {
+    const reply = z
+      .object({ invoke: z.object({ method: z.literal(method) }), input_schema: z.unknown() })
+      .safeParse(value);
+    return reply.success ? windowSchema.safeParse(reply.data.input_schema).success : undefined;
+  }
   if (method === "program_resume_records") {
     const reply = z.object({ invoke: z.object({ method: z.literal(methodName(method)) }), args_schema: z.unknown() });
     const parsed = reply.safeParse(value);

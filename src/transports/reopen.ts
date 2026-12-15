@@ -11,6 +11,7 @@ import {
   stopRequested,
   withDispatchLock,
 } from "../lifecycle.ts";
+import { checkoutPlacement, groupsByCheckout } from "../placement.ts";
 import { PaneNotOpened, paneState, safeReplyText } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { adapters } from "../workers.ts";
@@ -27,6 +28,7 @@ export const canReopen = (job: Job) => !!adapter(job);
 // A recorded worker tab has no parent. Never treat the launching pane as that tab's home.
 async function placement(ctx: Ctx, job: Job, rexSession: string | null) {
   const { rex } = ctx;
+  const grouped = groupsByCheckout(ctx, job);
   const parent = job.worker_session ? job.worker_parent : job.parent_block;
   const sid =
     job.worker_session ?? rexSession ?? (job.parent_identity?.startsWith("session:") ? job.parent_identity : null);
@@ -36,23 +38,34 @@ async function placement(ctx: Ctx, job: Job, rexSession: string | null) {
     if (home.status === "open") {
       if (!home.sessionId || !home.windowId || (job.worker_session && home.sessionId !== sid))
         throw new Error("cannot verify the original Rex window; check the parent pane before retrying");
+      if (grouped)
+        return { rex, pane: await checkoutPlacement(ctx, job, { sid: home.sessionId, parent, window: home.windowId }) };
       const anchor = (await findAnchor({ ...ctx, parentBlock: parent }, job))!;
       return { rex, pane: { ...anchor, workerSession: home.sessionId, workerParent: parent } };
     }
   }
   if (sid) {
     const session = await rex.inspectSession?.(sid);
-    if (session?.status === "open" && session.sessionId === sid)
+    if (session?.status === "open" && session.sessionId === sid) {
+      if (grouped) return { rex, pane: await checkoutPlacement(ctx, job, { sid }) };
       return { rex, pane: { anchor: "", workerSession: sid, workerParent: null } };
+    }
     if (session?.status !== "gone") throw new Error(`cannot verify Rex session ${sid}; check Rex before retrying`);
   }
   const caller = rex.callerPane?.();
   const here = caller && (await rex.inspect?.(caller));
-  if (here && here.status === "open" && here.sessionId && here.windowId)
+  if (here && here.status === "open" && here.sessionId && here.windowId) {
+    if (grouped)
+      return {
+        rex,
+        pane: await checkoutPlacement(ctx, job, { sid: here.sessionId, parent: here.blockId, window: here.windowId }),
+      };
     return { rex, pane: { anchor: here.blockId, workerSession: here.sessionId, workerParent: here.blockId } };
+  }
   const fresh = rex.freshSession?.();
   if (!fresh) throw new Error("cannot verify a Rex pane; retry from inside Rex");
-  return { rex: fresh, pane: { anchor: "" } };
+  const pane = grouped ? await checkoutPlacement(ctx, job, { sid: null }) : { anchor: "" };
+  return { rex: fresh, pane };
 }
 
 async function prepare(ctx: Ctx, job: Job, offline = false) {

@@ -7,7 +7,6 @@ import {
   type Ctx,
   durationMs,
   errorText,
-  findAnchor,
   isActive,
   iso,
   jobLock,
@@ -28,6 +27,7 @@ import {
   settled,
   stopRequested,
 } from "./lifecycle.ts";
+import { findPlacement, type Placement } from "./placement.ts";
 import type { Decision } from "./protocol/session.ts";
 import { Failure } from "./protocol/session.ts";
 import type { ResumeDecision } from "./resume.ts";
@@ -73,9 +73,12 @@ export async function launch(ctx: Ctx, opts: LaunchOptions): Promise<Job> {
   opts.created?.(job.id);
   const release = await layoutLock(ctx);
   try {
-    const place = ctx.rex.workerTab
-      ? { anchor: ctx.parentBlock, split: "right" as const }
-      : (await findAnchor(ctx, job))!;
+    let place: Placement;
+    try {
+      place = ctx.rex.workerTab ? { anchor: ctx.parentBlock, split: "right" } : (await findPlacement(ctx, job))!;
+    } catch (error) {
+      return failedStart(ctx, job, { ok: false, block: null, status: "error", detail: errorText(error) }, false);
+    }
     if (wt && !isWorktreeDir(wt.path, workdir)) {
       const detail = `worktree folder changed before launch: ${workdir}`;
       return failedStart(ctx, job, { ok: false, block: null, status: "error", detail }, false);

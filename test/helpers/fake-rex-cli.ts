@@ -336,6 +336,22 @@ function cli(dir: string) {
       windows: rec.windows.map((w) => ({ window_id: w.id, focused_block_id: w.focused })),
     });
   }
+  if (words[2] === "session.new_window" && verb === "api describe") {
+    const text = { type: "string" };
+    const layout = { type: ["null", "object"] };
+    const focus = { type: ["null", "boolean"] };
+    return out({
+      invoke: { method: words[2] },
+      input_schema: { properties: { session_id: text, window_label: text, layout, focus }, required: ["session_id"] },
+    });
+  }
+  if (words[2] === "session.new_window" && verb === "api call") {
+    const req = JSON.parse(stdin ?? "{}");
+    if (!world.sessions[req.session_id]) return fail(3, "session not found");
+    const { label, options } = req.layout.block;
+    const pane = openPane(dir, { label, ...options }, { session: req.session_id, window: null }, "", req.focus);
+    return out({ window_id: pane.window, block_ids: [pane.block] });
+  }
   if (verb === "api call" && words[2] === "session.create") {
     const req = JSON.parse(stdin ?? "{}") as {
       label?: string;

@@ -18,6 +18,19 @@ Otherwise it types, checks the echo and sends Enter. A false capability means un
 A null capability means discovery was inconclusive. Both disable the affected optimization.
 If a write might have reached the pane, rex-pack stops to avoid a duplicate prompt.
 
+### Checkout tab check
+
+On 2026-12-15 UTC on macOS arm64, Rex CLI and Server 1.0.1 (API 31 on both), Node 26.3.1 and Pi 1.10.0 passed a local-model pane check using scrollback and type, echo, Enter.
+`doctor` confirmed `session.new_window` with separate labels and background focus.
+In an isolated session, two ordinary launches and one `--session --block` launch produced two checkout tabs, one with two full-width half-height panes and one with a single pane.
+The parent kept its full `[0,0,1,1]` layout rectangle, active tab and focus.
+After `result`, `send` recreated the single-worker tab by name and rejoined the other tab when a peer remained.
+In another session two simultaneous first launches into one checkout created one tab and `view --all` found both jobs.
+Enter on a closed Pi job in the interactive panel recreated and focused the checkout tab with the original pane label.
+With `layout.checkoutTabs` false, a comparison against the pre-feature build matched all pane rectangles, labels and focus before launch, after three launches and after reopening.
+The check restricted Pi discovery to the test session.
+Preview, mixed revisions, remote transports and live structured workers were not exercised for this feature.
+
 ### Pi reopen check
 
 On 2026-12-15 UTC on macOS arm64, Rex CLI and Server 1.0.1 (API 31 on both), Node 26.3.1 and Pi 1.10.0 passed a targeted local-model pane check using scrollback and type, echo, Enter.
