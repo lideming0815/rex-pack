@@ -54,7 +54,11 @@ const HELP_DOC: HelpDoc = {
         ),
         cmd("status", "JOB [--events]", "Job record and live status, or the structured transcript."),
         cmd("result", "JOB [--keep]", "Worker's complete report (Markdown). Closes pane unless --keep."),
-        cmd("send", "JOB TEXT", "Follow up with an idle worker, or steer a running claude/codex/muse/agy turn."),
+        cmd(
+          "send",
+          "JOB TEXT",
+          "Follow up (reopens a closed Pi conversation), or steer a running claude/codex/muse/agy turn.",
+        ),
       ],
     },
     {
@@ -95,7 +99,7 @@ const HELP_DOC: HelpDoc = {
         cmd(
           "view",
           "[--all] [--session ID] [--materials GLOB] [--once]",
-          "Read-only panel of this agent session's workers and worktrees.",
+          "Session panel for workers and worktrees. Enter can reopen a closed Pi pane.",
         ),
         cmd("doctor", "[--json]", "Check Rex versions and pane features without starting a server."),
         cmd("usage", "[WORKER...] [--json] [--no-color]", "Remaining quota per worker (5-hour, weekly, model)."),
@@ -402,7 +406,7 @@ const JOBS = { positionals: true, needsRexBlock: true } as const;
 
 const COMMANDS: Record<string, Command> = {
   doctor: command({ ...LOCAL, options: { json: B } }, async (io, { values }) => {
-    const report = await doctor(io.deps.env);
+    const report = await doctor(io.deps.env, !values.json);
     if (values.json) io.print(report);
     else io.stdout.write(`rex-pack      ${PACKAGE_VERSION}\n${formatDoctor(report)}\n`);
     return report.cli && report.server ? 0 : 1;

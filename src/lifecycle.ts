@@ -115,12 +115,12 @@ type LiveObservation = { job: Job; requests: PendingRequest[] };
 export type JobLiveStatus = {
   job: Job;
   pane: unknown;
+  reopen?: { available: boolean; reason: string | null };
   requests: PendingRequest[];
   failure: Failure | null;
   last_activity_at: string | null;
   quiet_ms: number | null;
 };
-
 export interface ResumeResult {
   job: Job;
   action: ResumeDecision["action"];

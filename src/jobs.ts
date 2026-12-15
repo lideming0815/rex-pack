@@ -34,7 +34,7 @@ import type { ResumeDecision } from "./resume.ts";
 import { paneState } from "./rex.ts";
 import type { Job, JobStatus } from "./store.ts";
 import { LockWaitEnded } from "./sys/locks.ts";
-import { type Transport, transportFor, transportForWorker } from "./transport.ts";
+import { canReopen, ensurePane, type Transport, transportFor, transportForWorker } from "./transport.ts";
 import { pinCommand, resolveCommand, resolveWorker } from "./workers.ts";
 import {
   createWorktree,
@@ -279,25 +279,24 @@ async function settleUnsentLaunch(ctx: Ctx, t: Transport, job: Job): Promise<Job
 
 /** Send a follow-up prompt to a finished worker, or add it to a running structured turn. */
 export async function followUp(ctx: Ctx, id: string, text: string, onRound?: OnRound): Promise<SentJob> {
-  const release = await jobLock(ctx, ctx.store.get(id).id);
+  const before = ctx.store.get(id);
+  const release = await jobLock(ctx, before.id);
   try {
-    const t = transportFor(ctx.store.get(id), ctx);
-    const job = t.reconcile(ctx, ctx.store.get(id));
+    const t = transportFor(before, ctx);
+    let job = t.reconcile(ctx, ctx.store.get(id));
     if (job.status === "cancelled") throw new Error(`job ${id} was cancelled`);
     if (stopRequested(ctx, job)) throw new Error(`job ${job.id} was stopped; it takes no more input`);
     if (job.status === "launching" && job.sent_at === null) {
       throw new Error(`job ${id} is still launching; its brief has not been sent yet`);
     }
     if (t.takeovers && job.pending_command_id !== null) throw new Error(unresolved(job));
-    const closed = new Error(`job ${id} ${t.closedPane}`);
-    if (!job.block_id) throw closed;
-    const state = await paneState(ctx.rex, job.block_id);
-    if (state === "gone") throw closed;
-    if (state === "unknown") {
-      throw new Error(
-        `job ${id}: Rex is unreachable, so its worker pane could not be checked; try again once Rex is back`,
-      );
+    if (
+      canReopen(job) &&
+      (before.command_id !== job.command_id || before.pending_command_id !== job.pending_command_id)
+    ) {
+      throw new Error(`job ${id}: another send is ahead of this one; check its result; prompt was not sent`);
     }
+    job = await ensurePane(ctx, job, t.closedPane);
     if (!release.held()) throw new Error("lost the pane lock before sending");
     try {
       return await submit(ctx, t, job, text, null, true, onRound);

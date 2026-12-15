@@ -18,6 +18,14 @@ Otherwise it types, checks the echo and sends Enter. A false capability means un
 A null capability means discovery was inconclusive. Both disable the affected optimization.
 If a write might have reached the pane, rex-pack stops to avoid a duplicate prompt.
 
+### Pi reopen check
+
+On 2026-12-15 UTC on macOS arm64, Rex CLI and Server 1.0.1 (API 31 on both), Node 26.3.1 and Pi 1.10.0 passed a targeted local-model pane check using scrollback and type, echo, Enter.
+After `result` closed the pane, `send` recovered the original passphrase, Enter in `view` reopened and focused the same conversation without submitting, and two concurrent sends delivered one prompt.
+A second Pi in the same directory was identified by `program_resume_records` and blocked the reopen.
+The test limited Rex block discovery to the isolated session and simulated an unreachable Rex CLI without stopping the server.
+Preview, mixed versions and remote transports were not exercised for this feature.
+
 ### Tested combinations
 
 | Date (UTC) | Rex CLI (API) | Rex Server (API) | Detected by doctor (capture / submit) | Coverage |

@@ -18,6 +18,8 @@ import { HostTransport } from "./transports/host.ts";
 import { PaneTransport } from "./transports/pane.ts";
 import type { Worker } from "./workers.ts";
 
+export { canReopen, ensurePane, openJobPane } from "./transports/reopen.ts";
+
 export type PruneInspection =
   | { keep: string; status: JobStatus }
   | {

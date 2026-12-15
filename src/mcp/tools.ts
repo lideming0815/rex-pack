@@ -272,7 +272,12 @@ const TOOLS: readonly ToolDef[] = [
         const { job, pane, requests, failure, last_activity_at, quiet_ms } = status.status;
         const recorded = c.caller.http && job.parent_identity?.startsWith("session:") ? job.parent_identity : undefined;
         const fields = { pane: projectPane(pane, job.transport), requests, failure, last_activity_at, quiet_ms };
-        return okResult({ job, ...fields, ...optional("session_id", recorded) });
+        return okResult({
+          job,
+          ...fields,
+          ...optional("reopen", status.status.reopen),
+          ...optional("session_id", recorded),
+        });
       }),
   }),
   defineTool({

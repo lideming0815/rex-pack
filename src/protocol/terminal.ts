@@ -12,11 +12,18 @@ const terminalArgs = {
   input: properties({ parts: z.object({ items: properties({ paste: z.object({}), key: z.object({}) }) }) }),
 };
 
-export type TerminalMethod = keyof typeof terminalArgs;
+export type TerminalMethod = keyof typeof terminalArgs | "program_resume_records";
 
 export const methodName = (method: TerminalMethod) => `com.superlogical.terminal.${method}`;
 
 export function supports(method: TerminalMethod, value: unknown): boolean | undefined {
+  if (method === "program_resume_records") {
+    const reply = z.object({ invoke: z.object({ method: z.literal(methodName(method)) }), args_schema: z.unknown() });
+    const parsed = reply.safeParse(value);
+    if (!parsed.success) return undefined;
+    const empty = z.object({ type: z.literal("object"), required: z.tuple([]).optional() });
+    return empty.safeParse(parsed.data.args_schema).success;
+  }
   const schema = z.object({
     invoke: z.object({ method: z.literal(methodName(method)) }),
     args_schema: z.object({ properties: z.looseObject({}) }),

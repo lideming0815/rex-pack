@@ -305,8 +305,12 @@ with a symbol.
    finish and return 0 then, since its host reports without Rex.
 5. **Read each report** with `$RP result JOB` and continue the user's task. Verify claimed changes
    on disk (diff, tests) before integrating; a report is not proof. `result` closes a finished
-   worker's pane. Use `result JOB --keep` when you plan a follow-up `send`. On idle pane close,
-   structured workers try to archive Claude sessions or Codex threads. Claude keeps the transcript.
+   worker's pane.
+   Use `result JOB --keep` for follow-ups unless the worker is Pi and rex-pack recorded its session ID.
+   For a closed Pi pane, check `status JOB` for `reopen.available` and `reopen.reason`.
+   `$RP send JOB "…"` reopens that conversation and starts a new round; use `wait` and `result` on the same job.
+   If reopening fails, follow the diagnostic rather than starting an empty conversation or using `resume`.
+   On idle pane close, structured workers try to archive Claude sessions or Codex threads. Claude keeps the transcript.
    Codex requires unarchiving before resume. To opt out, run `$RP config set claude.archiveThreads false`
    or `$RP config set codex.archiveThreads false`. Each setting covers that worker's `use` variants
    unless they override it. `unset` restores the default. `$RP cleanup --done` closes settled panes
@@ -315,8 +319,8 @@ with a symbol.
    removes each worktree and branch rex-pack made, but only when every file the worker changed
    matches your checkout (merged, cherry-picked, squashed, or copied all count). Anything not yet
    combined is kept, with the reason; tell the user, and use `--force` only if they say to throw
-   that work away. For a follow-up instead, `$RP send JOB "…"` then `wait`. `$RP cancel JOB`
-   just closes a pane.
+   that work away. For a follow-up instead, `$RP send JOB "…"` then `wait`.
+   `$RP cancel JOB` and `$RP cleanup JOB` stop further input, including Pi follow-ups.
 
    **Steer or wait.** A `send` while a claude, codex, muse, or agy worker is mid-turn adds to the
    current turn instead of starting a new one. The receipt has `"steered": true`; keep waiting on
