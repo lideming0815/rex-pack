@@ -259,14 +259,16 @@ Enter still focuses the conversation after opening it and reads only the layout 
 
 Within the target Rex session, workers in subdirectories of one Git checkout share a tab; linked worktrees are separate.
 Outside Git, the working directory itself identifies the group.
-The first worker opens a background tab named for the folder, with the usual task name on its pane.
+The first worker opens a background tab, with the usual task name on its pane.
+A linked worktree's tab is named for its branch without any prefix (`codex/12-fix` becomes `12-fix`), or its short commit when detached; any other tab is named for the folder.
+An open tab keeps its name if the branch changes.
 Later workers split below the newest matching worker, even if another parent launched it.
 If a worker dispatches more work for its own checkout, it splits a peer in its tab first, or its own pane if it has no peer there.
 Rex-pack checks open job panes, not tab names, under the layout lock.
 A tab containing a main pane (a dispatcher that is not itself a worker) is never a checkout tab, even if it still has workers from the default layout.
 An extra shell in a worker tab is fine.
 Rex-pack leaves moved panes alone and skips removed worktrees and workers launched with `--tab` or `--new-session`.
-When the last worker closes, the next open creates a new tab with the same name.
+When the last worker closes, the next open creates a new tab, named the same way.
 
 Creating a background tab with separate tab and pane labels requires API 31 or later on both ends and the advertised `session.new_window` arguments.
 If `rex-pack doctor` cannot confirm support, new checkout tabs fail before opening rather than resizing the main pane.
