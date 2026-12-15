@@ -328,6 +328,11 @@ shows the session that runs it; `--job`, `--worktree`, `--agent-session` and `--
 **12** if one is waiting out a usage limit, **13** if a pane worker stalled under `--stall-after`, and
 **124** if one is still working (just `wait` again).
 
+**Closing a pane after collecting a report.** A script can save the `command_id` from `wait`, collect `result JOB --keep`, then run `rex-pack cleanup JOB --done --if-reopenable COMMAND_ID`.
+It closes only a background Pi pane that still matches that report and passes the reopen checks.
+Read `pane` and `reason` in the returned array, not just the exit code.
+The job, report, conversation and worktree stay in place.
+
 **Following up after closing a Pi pane.** Run `rex-pack send JOB "…"`, then `wait` and `result` as usual.
 `send` reopens the original conversation under the same job ID; `resume` is still for interrupted turns.
 For a closed Pi pane, `status JOB` reports `reopen.available` and, when false, `reopen.reason`.

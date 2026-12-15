@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { LegacyHostError } from "../host/state.ts";
 import {
   briefPath,
-  keepReport,
   paneName,
   reportPath,
   resultPath,
@@ -35,7 +34,7 @@ import {
 } from "../lifecycle.ts";
 import { Failure } from "../protocol/session.ts";
 import { providerFor } from "../providers/registry.ts";
-import { paneState, type Rex, type StatusRecord } from "../rex.ts";
+import { paneFocused, paneState, type Rex, type StatusRecord } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { trustProblem, workerSettings } from "../trust.ts";
 import { adapters, type Worker } from "../workers.ts";
@@ -53,6 +52,7 @@ import {
   waitTurn,
 } from "./pane-driver.ts";
 
+import { keepPiReport, samePiTurn } from "./pi-reopen.ts";
 import { reopenStatus } from "./reopen.ts";
 
 type PaneLive = (StatusRecord & { alive: boolean | null; unreachable?: true }) | null;
@@ -292,7 +292,7 @@ export class PaneTransport {
       return { ...position, status, detail, stale: true };
     }
     const savesReply = adapters[job.provider]?.saveReplyArgs !== undefined;
-    if (outcome.status === "done" && savesReply && hasResult() && isCurrent?.()) keepReport(job);
+    if (outcome.status === "done" && savesReply && hasResult() && isCurrent?.()) keepPiReport(job);
     const captured = await saveScreen(this.rex, job, job.block_id);
     if (outcome.status === "done" && !hasResult()) {
       return { ...position, status: "no_result", detail: `the turn ended without writing ${report}` };
@@ -369,8 +369,10 @@ export class PaneTransport {
     }
   }
 
-  async stop(job: Job): Promise<"closed" | "unconfirmed"> {
+  async stop(job: Job, _epoch?: number, automatic = false): Promise<"closed" | "unconfirmed"> {
     if (!job.block_id) return "closed";
+    // Wait saved the screen. Don't delay a focus-checked close with another capture.
+    if (automatic) return closePane(this.rex, job.block_id, this.clock);
     const state = await paneState(this.rex, job.block_id);
     if (state === "gone") return "closed";
     if (state === "unknown") return "unconfirmed";
@@ -382,13 +384,29 @@ export class PaneTransport {
     return `asked Rex to close ${job.block_id}, but it is still listed; it may still be running`;
   }
 
-  async canClose(_ctx: Ctx, job: Job, _observed: Job, open: boolean): Promise<boolean> {
-    if (!open) return true;
+  async keepOpenReason(ctx: Ctx, job: Job, _observed: Job, open: boolean, automatic: boolean): Promise<string | null> {
+    if (!open || !job.block_id) return null;
+    if (automatic) {
+      const { reopen } = await reopenStatus(ctx, job, false, job.block_id);
+      if (!reopen?.available) return reopen?.reason ?? "cannot verify reopening";
+    }
     const live = await this.live(job);
-    if (live?.alive === null) return false;
-    if (!live?.alive) return true;
-    const busy = !live.state || live.state === "working" || live.state === "blocked";
-    return !busy && !(Date.parse(live.updated_at ?? "") > Date.parse(job.finished_at ?? ""));
+    if (live?.alive === null) return "cannot verify the worker process";
+    if (!live?.alive) return automatic ? "worker process is not running" : null;
+    if (!live.state) return "cannot verify the worker status";
+    if (live.state === "working" || live.state === "blocked") return `worker is ${live.state}`;
+    const later = Date.parse(live.updated_at ?? "") > Date.parse(job.finished_at ?? "");
+    if (!automatic && !later) return null;
+    if (job.provider !== "pi" || job.status !== "done" || live.state !== "done" || live.app !== "pi")
+      return automatic ? "cannot confirm Pi is done" : "worker status changed after completion";
+    if (automatic) {
+      const focused = await paneFocused(this.rex, job.block_id);
+      if (focused === null) return "cannot verify Rex focus";
+      if (focused) return "worker pane is focused";
+    }
+    const same = samePiTurn(job);
+    if (same === null) return "cannot verify the collected Pi report";
+    return same ? null : "a newer turn or changed conversation supersedes the report";
   }
 
   async catchUp(_ctx: Ctx, job: Job): Promise<Job> {

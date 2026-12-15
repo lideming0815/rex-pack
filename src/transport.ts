@@ -53,9 +53,9 @@ export interface Transport {
   status(ctx: Ctx, job: Job): Promise<JobLiveStatus>;
   request(job: Job, requestId: string): PendingRequest;
   respond(job: Job, requestId: string, d: Decision, seq: number): Promise<PendingRequest>;
-  stop(job: Job, epoch?: number): Promise<"closed" | "unconfirmed">;
+  stop(job: Job, epoch?: number, automatic?: boolean): Promise<"closed" | "unconfirmed">;
   stopNote(job: Job): string;
-  canClose(ctx: Ctx, job: Job, observed: ObservedJob, open: boolean): Promise<boolean>;
+  keepOpenReason(ctx: Ctx, job: Job, observed: ObservedJob, open: boolean, automatic: boolean): Promise<string | null>;
   /** Settle a turn that ended without a `wait`; `latest` (default true) may adopt a newer turn typed in the pane. */
   catchUp(ctx: Ctx, job: Job, latest?: boolean): Promise<Job>;
   report(job: Job): string | null;

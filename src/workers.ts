@@ -39,6 +39,7 @@ interface Adapter {
     prepare(
       job: Job,
       id: string,
+      closingBlock?: string,
     ): Promise<{
       command: string;
       args: string[];

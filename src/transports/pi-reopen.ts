@@ -1,10 +1,10 @@
-import { createReadStream, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { resultPath } from "../jobfiles.ts";
+import { keepReport, reportPath, resultPath } from "../jobfiles.ts";
 import type { Job } from "../store.ts";
 import { checkPiWriters } from "../sys/pi-writers.ts";
 import { resolveCommand } from "../sys/process.ts";
@@ -35,6 +35,43 @@ const read = (job: Job, file: string): unknown => {
     return undefined;
   }
 };
+
+// Pi replaces result.md by rename for every reply, including two replies with identical text.
+function version(path: string) {
+  try {
+    const s = statSync(path, { bigint: true });
+    return s.isFile() ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}` : null;
+  } catch {
+    return null;
+  }
+}
+
+const receipt = (job: Job) => `round-${job.command_id}.json`;
+function conversation(job: Job) {
+  const p = proof.safeParse(read(job, "pi-session.json")).data;
+  return p && p.block === job.block_id && p.id === job.native_session_id ? version(p.file) : null;
+}
+
+export function keepPiReport(job: Job) {
+  const report = version(resultPath(job));
+  const session = conversation(job);
+  if (!keepReport(job) || !report) return;
+  try {
+    const source = { block: job.block_id, report, session };
+    writeFileSync(join(job.job_dir, receipt(job)), JSON.stringify(source), { flag: "wx", mode: 0o600 });
+  } catch {
+    return;
+  }
+}
+
+export function samePiTurn(job: Job): boolean | null {
+  const source = z
+    .object({ block: z.string(), report: z.string(), session: z.string().nullable() })
+    .safeParse(read(job, receipt(job))).data;
+  if (!source || reportPath(job) === resultPath(job)) return null;
+  if (source.block !== job.block_id || source.report !== version(resultPath(job))) return false;
+  return source.session === null ? null : source.session === conversation(job);
+}
 
 export function savePiLaunch(job: Job, command: string, args: string[], rexSession: string | null) {
   const current = proof.safeParse(read(job, "pi-session.json")).data;
@@ -139,7 +176,7 @@ async function history(file: string, job: Job, id: string) {
   throw new Error("Pi session history is missing or invalid; restore the original session file");
 }
 
-export async function preparePi(job: Job, id: string) {
+export async function preparePi(job: Job, id: string, closingBlock?: string) {
   const spec = original(job, id);
   const { args } = spec;
   const at = args.indexOf("--session-id");
@@ -163,7 +200,7 @@ export async function preparePi(job: Job, id: string) {
     throw new Error("Pi session file is missing or ambiguous; restore the original file before retrying");
   }
   const { model, thinking } = await history(file, job, id);
-  await checkPiWriters(job.workdir, id);
+  await checkPiWriters(job.workdir, id, closingBlock);
   args[ext + 1] = PI_REX_STATUS;
   args.splice(at, 2);
   if (!args.includes("--model")) args.push("--model", model);
@@ -175,7 +212,7 @@ export async function preparePi(job: Job, id: string) {
   const ready = (block: string) => {
     const p = proof.safeParse(read(job, "pi-session.json")).data;
     if (p?.block !== block) return false;
-    if (p.id !== id || p.file !== file || !p.history)
+    if (p.id !== id || p.file !== file || (!closingBlock && !p.history))
       throw new Error("Pi did not restore the original session history; check the session file");
     if (p.model !== model || p.thinking !== thinking)
       throw new Error("Pi model or thinking level changed; restore the original Pi settings");
@@ -187,5 +224,6 @@ export async function preparePi(job: Job, id: string) {
       throw new Error("Pi tools changed; restore the original permissions");
     return true;
   };
+  if (closingBlock && !ready(closingBlock)) throw new Error("cannot verify the open Pi conversation");
   return { command, args, ready, rexSession: spec.rexSession ?? null };
 }

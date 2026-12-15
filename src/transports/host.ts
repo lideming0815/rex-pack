@@ -337,11 +337,12 @@ export class HostTransport extends HostProcess {
   }
 
   /** Closing the caller's observed epoch must never stop a newer epoch's host or turn. */
-  async canClose(_ctx: Ctx, job: Job, observed: Job): Promise<boolean> {
+  async keepOpenReason(_ctx: Ctx, job: Job, observed: Job): Promise<string | null> {
     const epoch = observed.host_epoch ?? 1;
-    if ((job.host_epoch ?? 1) !== epoch) return false;
-    if (this.events(job).some((e) => e.type === "turn.accepted" && e.turn > (job.turn ?? 0))) return false;
-    return this.observedEpoch(job) === epoch;
+    if ((job.host_epoch ?? 1) !== epoch) return "the worker host changed";
+    if (this.events(job).some((e) => e.type === "turn.accepted" && e.turn > (job.turn ?? 0)))
+      return "a newer turn started";
+    return this.observedEpoch(job) === epoch ? null : "cannot confirm the worker host epoch";
   }
 
   /** `latest: false` follows the caller's turn, so a newer turn typed in the pane isn't adopted. */

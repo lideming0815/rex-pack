@@ -83,8 +83,8 @@ const HELP_DOC: HelpDoc = {
         cmd("cancel", "JOB", "Close the worker pane (keeps files and any worktree)."),
         cmd(
           "cleanup",
-          "[JOB...] [--done | --force]",
-          "Close panes and remove integrated worktrees (--done keeps them).",
+          "[JOB...] [--done [--if-reopenable COMMAND_ID] | --force]",
+          "Close panes and remove integrated worktrees (--done keeps them; --if-reopenable guards one report).",
         ),
         cmd("prune", "[--older-than 30d] [--dry-run]", "Delete finished jobs older than cutoff and VACUUM."),
       ],
@@ -489,16 +489,23 @@ const COMMANDS: Record<string, Command> = {
     if (!id) throw new Error("cancel needs JOB");
     return io.print(await ops.cancelJob(io.ctx([id]), id));
   }),
-  cleanup: command({ ...JOBS, options: { force: B, done: B } }, async (io, { values: v, positionals }) => {
-    const opts = {
-      ...(positionals.length ? { jobs: positionals } : {}),
-      done: v.done === true,
-      force: v.force ?? false,
-    };
-    const { results, incomplete } = await ops.cleanupJobs(io.ctx(positionals), opts);
-    io.print(results);
-    return incomplete ? 1 : 0;
-  }),
+  cleanup: command(
+    { ...JOBS, options: { force: B, done: B, "if-reopenable": S } },
+    async (io, { values: v, positionals }) => {
+      const command = v["if-reopenable"];
+      if (command !== undefined && (!command || !v.done || v.force || positionals.length !== 1))
+        throw new Error("use cleanup JOB --done --if-reopenable COMMAND_ID");
+      const opts = {
+        ...(command ? { ifReopenable: command } : {}),
+        ...(positionals.length ? { jobs: positionals } : {}),
+        done: v.done === true,
+        force: v.force ?? false,
+      };
+      const { results, incomplete } = await ops.cleanupJobs(io.ctx(positionals), opts);
+      io.print(results);
+      return incomplete ? 1 : 0;
+    },
+  ),
   prune: command({ ...LOCAL, options: { "older-than": S, "dry-run": B } }, async (io, { values: v }) => {
     const olderThanMs = ops.durationMs(v["older-than"] ?? DEFAULT_PRUNE_AGE);
     // The CLI's own context would create state; prune opens a no-create one unless a test injects one.

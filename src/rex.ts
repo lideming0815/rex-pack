@@ -401,7 +401,8 @@ export async function inspectSession(target: string, opts: RexProbeOptions = {})
   const sessionId = nonEmpty(parsed?.session_id);
   if (sessionId === null) return { status: "unknown" };
   const windows = Array.isArray(parsed?.windows) ? (parsed.windows as WindowReply[]) : [];
-  const focused = windows.find((w) => w && w.window_id === parsed?.active_window_id)?.focused_block_id;
+  const active = nonEmpty(parsed?.active_window_id);
+  const focused = active && windows.find((w) => w && w.window_id === active)?.focused_block_id;
   return { status: "open", sessionId, sessionLabel: nonEmpty(parsed?.label), focusedBlockId: nonEmpty(focused) };
 }
 
@@ -411,6 +412,19 @@ async function checkRexReachable(opts: RexProbeOptions = {}): Promise<boolean> {
 
 const SESSION_ID = /^session:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const BLOCK_ID = /^block:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export async function paneFocused(rex: Rex, block: string): Promise<boolean | null> {
+  const home = await rex.inspect?.(block);
+  if (home?.status !== "open" || !home.windowId || !SESSION_ID.test(home.sessionId ?? "")) return null;
+  const session = await rex.inspectSession?.(block);
+  if (
+    session?.status !== "open" ||
+    session.sessionId !== home.sessionId ||
+    !BLOCK_ID.test(session.focusedBlockId ?? "")
+  )
+    return null;
+  return session.focusedBlockId === block;
+}
 
 async function workerSession(target: string, inspect = inspectSession): Promise<RexSessionInfo> {
   if (!target.trim()) throw new Error("Specify a full Rex session ID or a non-empty label");

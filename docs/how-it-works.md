@@ -121,6 +121,27 @@ Inspect Rex, close any pane left by the attempt and only then remove that file.
 If submission itself was uncertain, inspect the conversation rather than resending the prompt.
 Overlapping sends that found the pane closed cannot both start a follow-up; sends to an open pane retain the usual busy-worker check.
 
+### Closing only the pane for a collected report
+
+Save `command_id` from the job's `done` row in `wait`, read `result JOB --keep`, then run `cleanup JOB --done --if-reopenable COMMAND_ID`.
+Use the ID from the round you collected, not a fresh lookup that might name a follow-up.
+This CLI option takes exactly one job and cannot be combined with `--force`.
+It keeps the job, report, worktree and conversation, and returns the usual cleanup array with `pane` and `reason`.
+A skipped close is `none`, not an error; `unconfirmed` means to inspect Rex before acting.
+
+Under the same lock as `send`, automatic cleanup requires a finished Pi job with no pending send and runs the reopen checks, excluding only the closing pane's own process from the writer check.
+Pi replaces `result.md` for each reply, even when the text repeats.
+When `wait` keeps the report it saves the block and the identities, sizes and modification times of the reply and Pi history files in `round-COMMAND_ID.json`.
+A second `done` with a summary doesn't change those files; a pane-typed turn does.
+A missing receipt, changed file or unverified live status prevents automatic closure.
+Older jobs without a receipt keep the previous timestamp check for ordinary closes.
+
+Rex reports a shared focus for the active tab of each session, not which app is looking at it.
+The automatic check protects that pane even with no app attached or multiple devices, and skips when focus is unknown.
+Focus inspection and closure are separate Rex commands, so a last-instant focus change can race the close.
+`result` and `run` without `--keep`, and plain `cleanup --done`, don't apply this focus check.
+Closing the last pane can leave an empty session, including after `--new-session`; rex-pack does not destroy sessions.
+
 ## Durability and recovery
 
 Structured workers (protocol 2) are built so a crash never loses a turn or sends it twice.

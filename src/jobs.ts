@@ -416,12 +416,16 @@ export async function cancel(ctx: Ctx, id: string): Promise<Job> {
 async function stopJob(
   ctx: Ctx,
   job: Job,
-  { deliberate, epoch }: { deliberate: "cli_cancel" | "cli_cleanup" | false; epoch?: number },
+  {
+    deliberate,
+    epoch,
+    automatic,
+  }: { deliberate: "cli_cancel" | "cli_cleanup" | false; epoch?: number; automatic?: boolean },
 ): Promise<{ job: Job; stop: "closed" | "unconfirmed"; note: string | null }> {
   if (deliberate) job = await recordStop(ctx, job, deliberate);
   const t = transportFor(job, ctx);
   const opening = job.status === "launching" && job.block_id === null;
-  const stop = opening ? "unconfirmed" : await t.stop(job, epoch);
+  const stop = opening ? "unconfirmed" : await t.stop(job, epoch, automatic);
   let current = t.reconcile(ctx, ctx.store.get(job.id));
   if (current.block_id !== job.block_id) return { job: current, stop, note: null };
   if (stop === "unconfirmed") {
@@ -507,9 +511,19 @@ export async function collectPaneTurn(
   }
 }
 
-async function closeSettledPaneLocked(ctx: Ctx, observed: ObservedJob) {
-  const unchanged = { job: observed, pane: "none" as CleanupResult["pane"], reason: null as string | null };
-  if (!observed.block_id || !settled.includes(observed.status)) return unchanged;
+async function closeSettledPaneLocked(ctx: Ctx, observed: ObservedJob, command?: string) {
+  const unchanged = {
+    job: observed,
+    pane: "none" as CleanupResult["pane"],
+    reason: "the job or pane changed" as string | null,
+  };
+  const automatic = command !== undefined;
+  if (automatic && (observed.command_id !== command || observed.pending_command_id))
+    return { ...unchanged, reason: "a newer command or pending send supersedes this report" };
+  if (!settled.includes(observed.status) || (automatic && observed.status !== "done"))
+    return { ...unchanged, reason: `job is ${observed.status}` };
+  if (!observed.block_id) return { ...unchanged, reason: "worker pane already closed" };
+  if (automatic && !canReopen(observed)) return { ...unchanged, reason: `cannot reopen ${observed.provider} workers` };
   const job = ctx.store.get(observed.id);
   if (job.turn !== observed.turn || job.event_seq !== observed.event_seq || !settled.includes(job.status)) {
     return unchanged;
@@ -523,9 +537,11 @@ async function closeSettledPaneLocked(ctx: Ctx, observed: ObservedJob) {
   if (state === "unknown") {
     return { ...unchanged, pane: "unconfirmed" as const, reason: "Rex is unreachable; the worker pane was left open" };
   }
+  if (automatic && state === "gone") return { ...unchanged, reason: "worker pane already closed" };
   const t = transportFor(job, ctx);
-  if (!(await t.canClose(ctx, job, observed, state === "open"))) return unchanged;
-  const stopped = await stopJob(ctx, job, { deliberate: false, epoch: observed.host_epoch ?? 1 });
+  const reason = await t.keepOpenReason(ctx, job, observed, state === "open", automatic);
+  if (reason) return { ...unchanged, reason };
+  const stopped = await stopJob(ctx, job, { deliberate: false, epoch: observed.host_epoch ?? 1, automatic });
   if (stopped.stop === "unconfirmed") {
     const shown = { ...observed, block_id: stopped.job.block_id, detail: stopped.job.detail };
     return { job: shown, pane: "unconfirmed" as const, reason: stopped.note };
@@ -533,15 +549,19 @@ async function closeSettledPaneLocked(ctx: Ctx, observed: ObservedJob) {
   const guard = { turn: job.turn, maxSeq: job.event_seq, statuses: settled };
   const closed = ctx.store.updateIf(job.id, guard, { block_id: null });
   const pane = state === "open" ? ("closed" as const) : ("none" as const);
-  return { job: { ...observed, block_id: closed.block_id }, pane, reason: null };
+  return {
+    job: { ...observed, block_id: closed.block_id },
+    pane,
+    reason: pane === "none" ? "worker pane already closed" : null,
+  };
 }
 
-export async function cleanupDone(ctx: Ctx, id: string): Promise<CleanupResult> {
+export async function cleanupDone(ctx: Ctx, id: string, command?: string): Promise<CleanupResult> {
   const release = await jobLock(ctx, ctx.store.get(id).id);
   try {
     const job = ctx.store.get(id);
-    const current = await transportFor(job, ctx).catchUp(ctx, job);
-    const { pane, reason } = await closeSettledPaneLocked(ctx, current);
+    const current = command === undefined ? await transportFor(job, ctx).catchUp(ctx, job) : job;
+    const { pane, reason } = await closeSettledPaneLocked(ctx, current, command);
     return { id, pane, worktree: worktreeOf(current) ? "kept" : "none", reason };
   } finally {
     release();

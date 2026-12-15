@@ -46,6 +46,20 @@ A second Pi in the same directory was identified by `program_resume_records` and
 The test limited Rex block discovery to isolated sessions and simulated an unreachable Rex CLI without stopping the server.
 Preview, mixed versions and remote transports were not exercised for this feature.
 
+### Collected Pi pane check
+
+On 2026-12-15 UTC, macOS arm64, Node 26.3.1, Pi 1.10.0 and Rex CLI and Server 1.0.1 (API 31 on both) used scrollback and type, echo, Enter with a local model in an isolated session.
+Two series of 20 fresh jobs each ran `wait` and `result --keep`, then 10 guarded closes, 5 plain `cleanup --done` and 5 `result` closes per series.
+Rex listed zero unexpected open panes in either series.
+The first series did not force a second status.
+In the second a temporary Pi extension emitted a second `done` with a summary after collection, verified in Rex 162 to 377 ms after `finished_at` across all 20 jobs.
+This tests a late status, not which component emits it in a normal installation.
+
+Guarded cleanup skipped the focused pane with multiple apps attached, a question dialog, a running turn, a superseded command and a pane-typed follow-up with identical reply text.
+After a guarded close, `send` reopened the same Pi ID in a different block and recovered the previous code word.
+Rex block discovery was restricted to the test session.
+No app-free live session, preview server or remote transport was tested.
+
 ### Tested combinations
 
 | Date (UTC) | Rex CLI (API) | Rex Server (API) | Detected by doctor (capture / submit) | Coverage |

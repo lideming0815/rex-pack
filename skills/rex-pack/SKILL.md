@@ -320,6 +320,11 @@ with a symbol.
    or `$RP config set codex.archiveThreads false`. Each setting covers that worker's `use` variants
    unless they override it. `unset` restores the default. `$RP cleanup --done` closes settled panes
    in bulk and keeps their worktrees.
+   For automatic cleanup from the CLI, keep the `command_id` from that job's `done` row in `wait`.
+   After collecting `result JOB --keep`, use `$RP cleanup JOB --done --if-reopenable COMMAND_ID` for that one job.
+   It checks that Pi can reopen, the report is still current, and the worker isn't focused.
+   Read the returned `pane` and `reason`; a deliberate skip can exit zero.
+   Don't retry a skip with plain `cleanup`, which stops the job.
 6. **Clean up** once you've combined the results: `$RP cleanup` closes this pane's workers and
    removes each worktree and branch rex-pack made, but only when every file the worker changed
    matches your checkout (merged, cherry-picked, squashed, or copied all count). Anything not yet
