@@ -34,7 +34,7 @@ import {
 } from "../lifecycle.ts";
 import { Failure } from "../protocol/session.ts";
 import { providerFor } from "../providers/registry.ts";
-import { paneFocused, paneState, type Rex, type StatusRecord } from "../rex.ts";
+import { BLOCK_ID, paneState, type Rex, SESSION_ID, type StatusRecord } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { trustProblem, workerSettings } from "../trust.ts";
 import { adapters, type Worker } from "../workers.ts";
@@ -63,6 +63,19 @@ function reportedFailure(path: string): Failure | null {
   } catch {
     return null;
   }
+}
+
+async function paneFocused(rex: Rex, block: string): Promise<boolean | null> {
+  const home = await rex.inspect?.(block);
+  if (home?.status !== "open" || !home.windowId || !SESSION_ID.test(home.sessionId ?? "")) return null;
+  const session = await rex.inspectSession?.(block);
+  if (
+    session?.status !== "open" ||
+    session.sessionId !== home.sessionId ||
+    !BLOCK_ID.test(session.focusedBlockId ?? "")
+  )
+    return null;
+  return session.focusedBlockId === block;
 }
 
 export class PaneTransport {
