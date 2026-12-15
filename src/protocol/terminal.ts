@@ -17,6 +17,12 @@ export type TerminalMethod = keyof typeof terminalArgs | "program_resume_records
 export const methodName = (method: TerminalMethod) =>
   method === "session.new_window" ? method : `com.superlogical.terminal.${method}`;
 
+export interface CheckoutTab {
+  label: string;
+  anchor(sid: string): Promise<{ block: string; window: string } | null>;
+  check(): void; // Throws once the caller's deadline or signal ended this attempt. Rex calls it right before the write.
+}
+
 export function shellLayout(o: { dir: string; command: string; args: string[]; label: string }) {
   const options = { cwd: o.dir, command: [o.command, ...o.args] };
   return { block: { flavor: "com.superlogical.terminal.shell", label: o.label, options } };

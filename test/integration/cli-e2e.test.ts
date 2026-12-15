@@ -1016,6 +1016,47 @@ for (const mode of ["block", "session", "explicit"]) {
   });
 }
 
+for (const slow of [null, "capability probe", "recheck before the write"]) {
+  const name = slow ? `a slow ${slow} cannot outlast the resume deadline` : "a shell in a worker tab is no main pane";
+  test(`checkout repair: ${name}`, async (t) => {
+    const w = world(t);
+    const fake = w.variant("moving", [{ delayMs: 30_000 }]);
+    w.paneWorker("p");
+    assert.equal((await w.cli(["config", "set", "layout.checkoutTabs", "true"])).code, 0);
+    const job = await w.launch("moving");
+    const tab = w.block(job.block_id)!.window;
+    const shell = w.rex.addSession("shell");
+    const peer = slow ? null : await w.launch("p");
+    await killForResume(w, job, fake, "moving");
+    w.rex.update((world) => {
+      world.blocks[job.block_id]!.closed = true;
+      Object.assign(world.blocks[shell.blockId]!, { session: w.parent.sessionId, window: tab });
+    });
+    const before = w.rex.calls().length;
+    if (slow) {
+      renameSync(w.rex.rexBin, `${w.rex.rexBin}.real`);
+      const probe = '[ "$2 $3" = "describe session.new_window" ]';
+      const delay =
+        slow === "capability probe"
+          ? `${probe} && sleep 4`
+          : `[ -e "$0.probed" ] && [ "$2" = inspect ] && sleep 4\n${probe} && touch "$0.probed"`;
+      writeFileSync(w.rex.rexBin, `#!/bin/sh\n${delay}\nexec "$0.real" "$@"\n`, { mode: 0o755 });
+    }
+    const result = await w.cli(["resume", job.id, "--timeout", slow ? "4s" : "20s"], shell.blockId);
+    if (peer) {
+      assert.equal(result.code, 0, result.stderr + result.stdout);
+      assert.equal(w.block(result.json.block_id)?.window, w.block(peer.block_id)?.window);
+      return;
+    }
+    assert.equal(result.json.resumed, false, result.stdout);
+    const opened = w.rex
+      .calls()
+      .slice(before)
+      .filter(({ args }) => args[0] === "split" || (args[1] === "call" && args[2] === "session.new_window"));
+    assert.deepEqual(opened, []);
+  });
+}
+
 test("checkout repair: HTTP resume reuses the current lazy session after the recorded one disappeared", async (t) => {
   const w = world(t);
   const fake = w.variant("moving", [{ delayMs: 30_000 }]);

@@ -32,7 +32,7 @@ export interface OpenPane {
   command: string;
   args: string[];
   anchor: string; // the block to split next to
-  checkout?: { label: string; anchor(sid: string): Promise<{ block: string; window: string } | null> };
+  checkout?: terminal.CheckoutTab;
   split?: "right" | "below";
   workerSession?: string | null; // recorded target on resume
   workerParent?: string | null;
@@ -59,6 +59,7 @@ export interface Rex {
   sessionId?(): string | null;
   inspectSession?(id: string): Promise<SessionInspection>;
   sessionBlocks?(id: string, opts?: RexCallOptions): Promise<Set<string>>;
+  canOpenCheckoutTab?(opts?: RexCallOptions): Promise<boolean>;
   callerPane?(): string | null;
   freshSession?(): Rex;
   workerTab?: boolean;
@@ -269,6 +270,7 @@ export function cliRex(session: string, proc: RexProcessOptions = {}): Rex {
     inspect: (block, opts) => inspectBlock(block, with_(opts)),
     inspectSession: (sid) => inspectSession(sid, proc),
     sessionBlocks: (sid, opts) => sessionBlocks(sid, probeOptions(with_(opts))),
+    canOpenCheckoutTab: (opts) => canOpenCheckoutTab(probeOptions(with_(opts))),
     callerPane: () => findActor(caller).pane,
     freshSession: () => sessionRex({ attachedBlockId: null, session: null }, { ...proc, workerTab: true }),
     // rex exits 3 for a target it can't find; other failures prove nothing.
@@ -463,15 +465,14 @@ async function workerPane(proc: RunOptions, sid: string, o: OpenPane): Promise<s
   const tab = o.checkout;
   const target = await tab?.anchor(sid);
   const parent = o.workerParent;
-  if (tab && !target && !(await canOpenCheckoutTab(proc)))
-    throw new PaneNotOpened("Cannot verify background checkout tabs; run rex-pack doctor or unset layout.checkoutTabs");
   const window = parent ? await verifiedWindow(sid, parent, proc, o.resume) : null;
   const anchor = tab ? target?.block : window ? o.anchor : null;
+  if (anchor && (tab || anchor !== parent)) {
+    const moved = tab ? "Worker changed windows before split" : "Worker anchor is outside the parent window";
+    if ((await verifiedWindow(sid, anchor, proc)) !== (target?.window ?? window)) throw new PaneNotOpened(moved);
+  }
+  tab?.check();
   if (anchor) {
-    if ((tab || anchor !== parent) && (await verifiedWindow(sid, anchor, proc)) !== (target?.window ?? window))
-      throw new PaneNotOpened(
-        tab ? "Worker changed windows before split" : "Worker anchor is outside the parent window",
-      );
     const split = ["split", "-s", sid, "-b", anchor, "--split", tab ? "below" : (o.split ?? "right")];
     const args = [...split, "--autostart=false", ...paneArgs(o)];
     const block = firstBlockId(await ok(args, undefined, proc), "split");

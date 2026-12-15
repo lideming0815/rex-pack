@@ -14,14 +14,17 @@ export function checkoutLayout(ctx: Ctx, job: Job, run?: ResumeRun): Pick<Placem
   if (!ctx.config.layout?.checkoutTabs || dedicated(job)) return {};
   const { root, name } = locateCheckout(job.workdir);
   const label = truncateWidth(singleLine(name), 80) || "Workers";
+  const check = () => {
+    if (run?.ended()) throw new PaneNotOpened(run.endedReason());
+  };
   const anchor = async (sid: string) => {
     const read = (signal?: AbortSignal) => checkoutAnchor(ctx, job, root, sid, signal);
     if (!run) return read();
     const target = await run.within(read);
-    if (run.ended()) throw new PaneNotOpened(run.endedReason());
+    check();
     return target;
   };
-  return { checkout: { label, anchor } };
+  return { checkout: { label, anchor, check } };
 }
 
 async function checkoutAnchor(ctx: Ctx, job: Job, root: string, sid: string, signal?: AbortSignal) {
@@ -30,7 +33,8 @@ async function checkoutAnchor(ctx: Ctx, job: Job, root: string, sid: string, sig
   if (!blocks) throw new PaneNotOpened("Cannot verify Rex worker panes");
   const rows = ctx.store.list();
   const workers = rows.filter((row) => row.block_id && blocks.has(row.block_id));
-  const mains = new Set([ctx.parentBlock, ...rows.map(parentOf)].filter((block) => blocks.has(block)));
+  // Only panes that dispatched work: any other pane may follow up on a job without being a main one.
+  const mains = new Set(rows.map(parentOf).filter((block) => blocks.has(block)));
   for (const worker of workers) mains.delete(worker.block_id!);
   const windowOf = async (block: string) => {
     const pane = await ctx.rex.inspect?.(block, opts);
@@ -52,5 +56,8 @@ async function checkoutAnchor(ctx: Ctx, job: Job, root: string, sid: string, sig
     eligible.find((peer) => peer !== self && peer.window === self?.window) ??
     self ??
     eligible[0];
-  return target ? { block: target.row.block_id!, window: target.window! } : null;
+  if (target) return { block: target.row.block_id!, window: target.window! };
+  if (!(await ctx.rex.canOpenCheckoutTab?.(opts)))
+    throw new PaneNotOpened("Cannot verify background checkout tabs; run rex-pack doctor or unset layout.checkoutTabs");
+  return null;
 }
