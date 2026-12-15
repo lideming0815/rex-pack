@@ -132,9 +132,12 @@ A skipped close is `none`, not an error; `unconfirmed` means to inspect Rex befo
 
 Under the same lock as `send`, automatic cleanup requires a finished Pi job with no pending send and runs the reopen checks, excluding only the closing pane's own process from the writer check.
 The submitting Enter consumes a one-use command ID in the bundled Pi extension.
-The next key or paste marks that round as touched, even before Pi starts another turn, while a shell command is running or while the first answer is still arriving.
+The extension watches raw terminal input, so even a key or paste consumed by another extension marks the round as touched.
+This includes drafts typed while the first answer is arriving and shell commands that have not yet finished.
+Only complete focus, mouse, theme and other known terminal reports are ignored; partial or unknown input keeps the pane open.
+A new Pi run also invalidates the marker, even if an extension started it without a keystroke.
+Retries and continuations after compaction stay in the same run.
 The marker stores the command ID, never the input.
-Focus changes, mouse reports and known terminal query replies are not keystrokes.
 A later `send` arms its own round; `wait` never clears a touch.
 
 Pi replaces `result.md` for each reply, even when the text repeats.
@@ -146,6 +149,7 @@ Ordinary closes still use the status timestamp, accepting a late Pi `done` only 
 Rex reports a shared focus for the active tab of each session, not which app is looking at it.
 The automatic check protects that pane even with no app attached or multiple devices, and skips when focus is unknown.
 Focus inspection and closure are separate Rex commands, so a last-instant focus change can race the close.
+If Pi's main thread is blocked, the guard cannot see input waiting in the terminal until Pi reads it.
 `result` and `run` without `--keep`, and plain `cleanup --done`, don't apply this focus check.
 Closing the last pane can leave an empty session, including after `--new-session`; rex-pack does not destroy sessions.
 

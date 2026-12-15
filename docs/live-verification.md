@@ -69,6 +69,12 @@ Rex confirmed closure for 20 consecutive fresh jobs with guarded cleanup, then `
 In a separate overlapping run, the existing writer check kept one pane while another Pi shared its directory; guarded cleanup succeeded after the other Pi exited.
 Three injected late summaries still allowed `cleanup --done`, guarded cleanup and `result` to close their respective panes.
 
+A second follow-up kept a pasted draft consumed by an earlier extension and a `sendUserMessage` paused in `before_agent_start`.
+The latter reached history once whether the pausing handler ran before or after the status extension's handler.
+A long follow-up, resize, focus changes, injected wheel reports, light/dark theme changes and batched terminal replies still allowed cleanup.
+A separate check sent a bracketed paste and Enter together in one terminal write, not via the preview server's input API.
+Rex confirmed all 20 consecutive guarded closes, and reopening the last job recovered its code word.
+
 ### Tested combinations
 
 | Date (UTC) | Rex CLI (API) | Rex Server (API) | Detected by doctor (capture / submit) | Coverage |

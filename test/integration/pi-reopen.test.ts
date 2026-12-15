@@ -885,3 +885,37 @@ for (const gone of [true, false]) {
     untouched();
   });
 }
+
+for (const [scenario, after, expected] of [
+  ["an earlier extension consumes a paste", `process.stdin.emit('data', '\\x1b[200~draft\\x1b[201~')`, "none"],
+  ["an extension starts another run without keys", `handlers.before_agent_start?.({},ctx)`, "none"],
+  ["extension input waits in an earlier startup hook", `handlers.input?.({source:'extension'},ctx)`, "none"],
+  ["a partial terminal reply arrives", `process.stdin.emit('data', '\\x1b[?')`, "none"],
+  ["a key follows a focus report", `process.stdin.emit('data', '\\x1b[Ix')`, "none"],
+  [
+    "a retry and combined terminal reports",
+    `process.stdin.emit('data', '\\x1b[I\\x1b[?997;1n\\x1b[<64;1;2M\\x1b[O')`,
+    "closed",
+  ],
+] as const) {
+  test(`automatic cleanup after ${scenario}`, async (t) => {
+    const { rex, job, cli, send } = await closed(t);
+    const script = PI.replace(
+      "handlers.session_start({},ctx);",
+      `let key, settled=false; ctx.ui={onTerminalInput:fn=>{key=fn}}; handlers.session_start({},ctx);`,
+    )
+      .replace("process.stdout.write(chunk);", `if(settled) return; key?.(String(chunk)); process.stdout.write(chunk);`)
+      .replace(
+        "handlers.agent_start();",
+        `handlers.before_agent_start?.({},ctx);
+        handlers.agent_start(); handlers.agent_end({}); handlers.agent_start();`,
+      )
+      .replace("status('done');", `settled=true; ${after}; status('done');`);
+    writeFileSync(join(rex.dir, "pi.mjs"), script);
+    const { command_id: command, block_id: block } = JSON.parse(await send("collect"));
+    await cli("wait", job.id, "--timeout", "10s");
+    const [result] = JSON.parse(await cli("cleanup", job.id, "--done", "--if-reopenable", command));
+    assert.equal(result.pane, expected, JSON.stringify(result));
+    assert.equal(rex.read().blocks[block]?.closed, expected === "closed");
+  });
+}

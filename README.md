@@ -329,7 +329,7 @@ shows the session that runs it; `--job`, `--worktree`, `--agent-session` and `--
 **124** if one is still working (just `wait` again).
 
 **Closing a pane after collecting a report.** A script can save the `command_id` from `wait`, collect `result JOB --keep`, then run `rex-pack cleanup JOB --done --if-reopenable COMMAND_ID`.
-It closes only a background Pi pane that still matches that report, passes the reopen checks and has received no further keyboard input since submission.
+It closes only a background Pi pane that still matches that report, passes the reopen checks and has had no further input or new run since submission, even from an extension.
 Read `pane` and `reason` in the returned array, not just the exit code.
 The job, report, conversation and worktree stay in place.
 

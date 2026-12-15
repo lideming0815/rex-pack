@@ -19,36 +19,57 @@ interface PiApi {
 
 const FLAG = "rex-pack-report";
 
-const focusOrMouse = /^\x1b\[(?:[IO]|<?\d+;\d+;\d+[Mm]|M[\s\S]{3})$/;
-const queryReply = /^\x1b\[(?:[?>][\d;]*c|\??\d+;\d+R|\d+(?:;\d+)*t|\?\d+u|\??\d+n|\?\d+;\d+\$y)$/;
-const oscReply = /^\x1b\](?:4|10|11|12|52);[^\x07\x1b]*(?:\x07|\x1b\\)$/;
+// Rex can send a bracketed paste and its submitting Enter in one write.
+const submission = /^(?:\x1b\[200~[^\x1b]*\x1b\[201~)?(?:\r|\n|\x1b\[13u)$/;
+const focusOrMouse = /\x1b\[(?:[IO]|<?\d+;\d+;\d+[Mm]|M[\s\S]{3})/;
+const queryReply = /\x1b\[(?:[?>][\d;]*c|\??\d+;\d+R|\d+(?:;\d+)*t|\?\d+u|\??\d+n|\?997;[12]n|\?\d+;\d+\$y)/;
+const oscReply = /\x1b\](?:4|10|11|12|52);[^\x07\x1b]*(?:\x07|\x1b\\)/;
+// Ignore only complete sequences, even when several replies arrive in one read.
+const notifications = new RegExp(`^(?:${focusOrMouse.source}|${queryReply.source}|${oscReply.source})+$`);
 
 function watchInput(ctx: any, dir: string) {
   const ticket = join(dir, "pi-submit.json");
   const clean = join(dir, "pi-untouched.json");
   const touched = join(dir, "pi-touched.json");
-  let watching = false;
-  const input = (data: string) => {
-    if (!data || focusOrMouse.test(data) || queryReply.test(data) || oscReply.test(data)) return;
-    // Only rex-pack's submitting Enter arms a round. Never reset on agent_start, settlement, or wait.
+  let round: "submitted" | "started" | undefined;
+  let submitting = false;
+  const mark = (event: "submit" | "touch") => {
+    if (event === "touch" && !round) return;
     try {
-      if ((data === "\r" || data === "\n" || data === "\x1b[13u") && existsSync(ticket)) {
-        renameSync(ticket, clean);
-        watching = true;
-      } else if (watching) {
-        renameSync(clean, touched);
-        watching = false;
-      }
+      if (event === "submit") renameSync(ticket, clean);
+      else renameSync(clean, touched);
+      round = event === "submit" ? "submitted" : undefined;
     } catch {
-      watching = false;
+      round = undefined;
       rmSync(clean, { force: true });
     }
   };
-  if (ctx.ui?.onTerminalInput) return ctx.ui.onTerminalInput(input);
-  // Older TUIs may deliver combined chunks. Only a standalone Enter can acknowledge a submission.
-  const raw = (chunk: Buffer | string) => input(chunk.toString());
+  const input = (data: string) => {
+    if (!data || notifications.test(data)) return;
+    mark(submitting && submission.test(data) && existsSync(ticket) ? "submit" : "touch");
+  };
+  // Earlier extensions can consume any key. Only entrust confirmation of the submitting Enter to Pi.
+  const raw = (chunk: Buffer | string) => {
+    const data = chunk.toString();
+    submitting = submission.test(data);
+    if (submitting && ctx.ui?.onTerminalInput) mark("touch");
+    else input(data);
+  };
   process.stdin.prependListener("data", raw);
-  return () => process.stdin.off("data", raw);
+  const off = ctx.ui?.onTerminalInput?.(input);
+  return {
+    touch: () => mark("touch"),
+    start(event: "before_agent_start" | "agent_start") {
+      if (event === "before_agent_start" && round === "started") mark("touch");
+      if (round === "submitted") round = "started";
+      // A missed submission must not let a later, unrelated Enter claim its ticket.
+      rmSync(ticket, { force: true });
+    },
+    stop() {
+      process.stdin.off("data", raw);
+      off?.();
+    },
+  };
 }
 
 /** The text of the turn's last assistant message, under the model that wrote it. */
@@ -62,7 +83,7 @@ function replyOf(messages: any): string | null {
 const b64 = (s: string) => Buffer.from(s.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 200)).toString("base64");
 
 export default function (pi: PiApi) {
-  let unwatch: (() => void) | undefined;
+  let watch: ReturnType<typeof watchInput> | undefined;
   let tui = false;
   let reply: string | null = null;
   let resting = "idle"; // What to show again when a dialog closes.
@@ -74,8 +95,8 @@ export default function (pi: PiApi) {
     tui = ctx.mode === "tui";
     const path = pi.getFlag?.(FLAG);
     if (tui && typeof path === "string" && path && ctx.sessionManager) {
-      unwatch?.();
-      unwatch = watchInput(ctx, dirname(path));
+      watch?.stop();
+      watch = watchInput(ctx, dirname(path));
       const session = ctx.sessionManager;
       const current = {
         block: process.env.REX_BLOCK,
@@ -93,10 +114,14 @@ export default function (pi: PiApi) {
     report("idle");
   });
   pi.registerFlag?.(FLAG, { description: "Save each turn's last reply to this file", type: "string" });
+  // sendUserMessage can stall in an earlier extension's before_agent_start handler.
+  pi.on("input", (e) => {
+    if (e.source === "extension" && resting === "done") watch?.touch();
+  });
+  // Pi retries (including after compaction) repeat agent_start, not before_agent_start.
+  pi.on("before_agent_start", () => watch?.start("before_agent_start"));
   pi.on("agent_start", () => {
-    // A missed submission must not let a later, unrelated Enter claim its ticket.
-    const path = pi.getFlag?.(FLAG);
-    if (tui && typeof path === "string" && path) rmSync(join(dirname(path), "pi-submit.json"), { force: true });
+    watch?.start("agent_start");
     reply = null;
     report((resting = "working"));
   });
@@ -118,7 +143,7 @@ export default function (pi: PiApi) {
     report((resting = e?.aborted ? "idle" : "done"));
   });
   pi.on("session_shutdown", () => {
-    unwatch?.();
+    watch?.stop();
     report("idle");
   });
 }
