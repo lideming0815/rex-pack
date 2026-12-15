@@ -96,8 +96,10 @@ async function waitReady(ctx: Ctx, job: Job, block: string, ready: (block: strin
   while (clock.now() < deadline) {
     if (stopped(ctx, job)) throw new Error("job was stopped; launch a new job");
     const alive = await ctx.rex.alive(block).catch(() => null);
-    if (alive === false)
-      throw new Error("worker exited while reopening; check the original session file and worker settings");
+    if (alive === false || (alive === null && (await paneState(ctx.rex, block)) === "gone"))
+      throw new Error(
+        "worker exited while reopening; check the original launch arguments, session file and worker settings",
+      );
     if (alive === null) throw new Error(unreachable);
     if (ready(block)) {
       const status = await ctx.rex.status(block, { strict: true }).catch(() => null);

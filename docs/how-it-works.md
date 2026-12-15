@@ -116,6 +116,7 @@ Rex resume records identify an open Pi conversation by ID or file, even when Pi 
 Without a usable record, another Pi in the working directory blocks reopening; close it before retrying.
 A manually started Pi outside Rex that opened the file from a different directory may be invisible, so close it first.
 If Rex explicitly rejects a missing target, check the location and retry.
+If the new pane disappears during startup, check the original launch arguments (including extension paths), session file and worker settings before retrying.
 An unconfirmed pane creation leaves a `reopening` file in the job directory to prevent another open.
 Inspect Rex, close any pane left by the attempt and only then remove that file.
 If submission itself was uncertain, inspect the conversation rather than resending the prompt.
@@ -130,11 +131,17 @@ It keeps the job, report, worktree and conversation, and returns the usual clean
 A skipped close is `none`, not an error; `unconfirmed` means to inspect Rex before acting.
 
 Under the same lock as `send`, automatic cleanup requires a finished Pi job with no pending send and runs the reopen checks, excluding only the closing pane's own process from the writer check.
+The submitting Enter consumes a one-use command ID in the bundled Pi extension.
+The next key or paste marks that round as touched, even before Pi starts another turn, while a shell command is running or while the first answer is still arriving.
+The marker stores the command ID, never the input.
+Focus changes, mouse reports and known terminal query replies are not keystrokes.
+A later `send` arms its own round; `wait` never clears a touch.
+
 Pi replaces `result.md` for each reply, even when the text repeats.
-When `wait` keeps the report it saves the block and the identities, sizes and modification times of the reply and Pi history files in `round-COMMAND_ID.json`.
-A second `done` with a summary doesn't change those files; a pane-typed turn does.
-A missing receipt, changed file or unverified live status prevents automatic closure.
-Older jobs without a receipt keep the previous timestamp check for ordinary closes.
+When `wait` keeps the report it saves the block, the reply file's identity, size and modification time and the Pi history byte offset in `round-COMMAND_ID.json`.
+A repeated `done` with a summary or an extension appending metadata isn't another message.
+A changed report, new conversation message, later input, missing evidence or unverified live status prevents automatic closure.
+Ordinary closes still use the status timestamp, accepting a late Pi `done` only with evidence for the same untouched round.
 
 Rex reports a shared focus for the active tab of each session, not which app is looking at it.
 The automatic check protects that pane even with no app attached or multiple devices, and skips when focus is unknown.

@@ -5,7 +5,7 @@
 // rex-pack loads it with `--extension` for every pi worker; it does nothing outside the TUI.
 // Protocol: https://www.superlogical.com/rex/docs/build/program-status
 
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 type Handler = (event: any, ctx: any) => unknown;
@@ -19,6 +19,38 @@ interface PiApi {
 
 const FLAG = "rex-pack-report";
 
+const focusOrMouse = /^\x1b\[(?:[IO]|<?\d+;\d+;\d+[Mm]|M[\s\S]{3})$/;
+const queryReply = /^\x1b\[(?:[?>][\d;]*c|\??\d+;\d+R|\d+(?:;\d+)*t|\?\d+u|\??\d+n|\?\d+;\d+\$y)$/;
+const oscReply = /^\x1b\](?:4|10|11|12|52);[^\x07\x1b]*(?:\x07|\x1b\\)$/;
+
+function watchInput(ctx: any, dir: string) {
+  const ticket = join(dir, "pi-submit.json");
+  const clean = join(dir, "pi-untouched.json");
+  const touched = join(dir, "pi-touched.json");
+  let watching = false;
+  const input = (data: string) => {
+    if (!data || focusOrMouse.test(data) || queryReply.test(data) || oscReply.test(data)) return;
+    // Only rex-pack's submitting Enter arms a round. Never reset on agent_start, settlement, or wait.
+    try {
+      if ((data === "\r" || data === "\n" || data === "\x1b[13u") && existsSync(ticket)) {
+        renameSync(ticket, clean);
+        watching = true;
+      } else if (watching) {
+        renameSync(clean, touched);
+        watching = false;
+      }
+    } catch {
+      watching = false;
+      rmSync(clean, { force: true });
+    }
+  };
+  if (ctx.ui?.onTerminalInput) return ctx.ui.onTerminalInput(input);
+  // Older TUIs may deliver combined chunks. Only a standalone Enter can acknowledge a submission.
+  const raw = (chunk: Buffer | string) => input(chunk.toString());
+  process.stdin.prependListener("data", raw);
+  return () => process.stdin.off("data", raw);
+}
+
 /** The text of the turn's last assistant message, under the model that wrote it. */
 function replyOf(messages: any): string | null {
   const last = (Array.isArray(messages) ? messages : []).findLast((m) => m?.role === "assistant");
@@ -30,6 +62,7 @@ function replyOf(messages: any): string | null {
 const b64 = (s: string) => Buffer.from(s.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 200)).toString("base64");
 
 export default function (pi: PiApi) {
+  let unwatch: (() => void) | undefined;
   let tui = false;
   let reply: string | null = null;
   let resting = "idle"; // What to show again when a dialog closes.
@@ -41,6 +74,8 @@ export default function (pi: PiApi) {
     tui = ctx.mode === "tui";
     const path = pi.getFlag?.(FLAG);
     if (tui && typeof path === "string" && path && ctx.sessionManager) {
+      unwatch?.();
+      unwatch = watchInput(ctx, dirname(path));
       const session = ctx.sessionManager;
       const current = {
         block: process.env.REX_BLOCK,
@@ -59,6 +94,9 @@ export default function (pi: PiApi) {
   });
   pi.registerFlag?.(FLAG, { description: "Save each turn's last reply to this file", type: "string" });
   pi.on("agent_start", () => {
+    // A missed submission must not let a later, unrelated Enter claim its ticket.
+    const path = pi.getFlag?.(FLAG);
+    if (tui && typeof path === "string" && path) rmSync(join(dirname(path), "pi-submit.json"), { force: true });
     reply = null;
     report((resting = "working"));
   });
@@ -79,5 +117,8 @@ export default function (pi: PiApi) {
     }
     report((resting = e?.aborted ? "idle" : "done"));
   });
-  pi.on("session_shutdown", () => report("idle"));
+  pi.on("session_shutdown", () => {
+    unwatch?.();
+    report("idle");
+  });
 }

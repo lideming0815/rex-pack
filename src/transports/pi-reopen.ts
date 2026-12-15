@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -47,33 +47,65 @@ function version(path: string) {
 }
 
 const receipt = (job: Job) => `round-${job.command_id}.json`;
+const unverified = "cannot verify the collected Pi report";
+const newer = "a newer turn or changed conversation supersedes the report";
+
 function conversation(job: Job) {
   const p = proof.safeParse(read(job, "pi-session.json")).data;
-  return p && p.block === job.block_id && p.id === job.native_session_id ? version(p.file) : null;
+  return p && p.block === job.block_id && p.id === job.native_session_id ? p.file : null;
 }
 
-export function keepPiReport(job: Job) {
-  const report = version(resultPath(job));
-  const session = conversation(job);
-  if (!keepReport(job) || !report) return;
+// The extension consumes this once on Enter. Missing evidence must not prevent sending or saving a report.
+function armPiInput(job: Job, command: string) {
+  const ticket = join(job.job_dir, "pi-submit.json");
   try {
-    const source = { block: job.block_id, report, session };
+    rmSync(ticket, { force: true });
+    writeFileSync(ticket, JSON.stringify(command), { flag: "wx", mode: 0o600 });
+  } catch {
+    return;
+  }
+}
+
+function keepPiReport(job: Job) {
+  const report = version(resultPath(job));
+  const file = conversation(job);
+  if (!keepReport(job) || !report || !file) return;
+  try {
+    const source = { block: job.block_id, report, offset: statSync(file).size };
     writeFileSync(join(job.job_dir, receipt(job)), JSON.stringify(source), { flag: "wx", mode: 0o600 });
   } catch {
     return;
   }
 }
 
-export function samePiTurn(job: Job): boolean | null {
+async function piKeepOpenReason(job: Job): Promise<string | null> {
   const source = z
-    .object({ block: z.string(), report: z.string(), session: z.string().nullable() })
+    .object({ block: z.string(), report: z.string(), offset: z.int().nonnegative() })
     .safeParse(read(job, receipt(job))).data;
-  if (!source || reportPath(job) === resultPath(job)) return null;
-  if (source.block !== job.block_id || source.report !== version(resultPath(job))) return false;
-  return source.session === null ? null : source.session === conversation(job);
+  const file = conversation(job);
+  if (!source || !file || !job.command_id || reportPath(job) === resultPath(job)) return unverified;
+  if (source.block !== job.block_id || source.report !== version(resultPath(job))) return newer;
+  try {
+    const size = statSync(file).size;
+    if (size < source.offset) return newer;
+    if (size > source.offset) {
+      const stream = createReadStream(file, { start: source.offset, end: size - 1 });
+      try {
+        for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+          if (JSON.parse(line).type === "message") return newer;
+        }
+      } finally {
+        stream.destroy();
+      }
+    }
+  } catch {
+    return unverified;
+  }
+  if (read(job, "pi-untouched.json") === job.command_id) return null;
+  return read(job, "pi-touched.json") === job.command_id ? "worker pane received input after submission" : unverified;
 }
 
-export function savePiLaunch(job: Job, command: string, args: string[], rexSession: string | null) {
+function savePiLaunch(job: Job, command: string, args: string[], rexSession: string | null) {
   const current = proof.safeParse(read(job, "pi-session.json")).data;
   const origin = current?.id === job.native_session_id ? { file: current.file, tools: current.tools } : {};
   writeFileSync(join(job.job_dir, "launch.json"), JSON.stringify({ command, args, rexSession, ...origin }), {
@@ -176,7 +208,7 @@ async function history(file: string, job: Job, id: string) {
   throw new Error("Pi session history is missing or invalid; restore the original session file");
 }
 
-export async function preparePi(job: Job, id: string, closingBlock?: string) {
+async function preparePi(job: Job, id: string, closingBlock?: string) {
   const spec = original(job, id);
   const { args } = spec;
   const at = args.indexOf("--session-id");
@@ -227,3 +259,12 @@ export async function preparePi(job: Job, id: string, closingBlock?: string) {
   if (closingBlock && !ready(closingBlock)) throw new Error("cannot verify the open Pi conversation");
   return { command, args, ready, rexSession: spec.rexSession ?? null };
 }
+
+export const piReopen = {
+  app: "pi",
+  armInput: armPiInput,
+  keepReport: keepPiReport,
+  keepOpenReason: piKeepOpenReason,
+  save: savePiLaunch,
+  prepare: preparePi,
+};

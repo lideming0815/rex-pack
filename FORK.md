@@ -57,7 +57,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | pane-names | stance | A worker's pane and tab are named after its task and worker, not the job ID, which says nothing about the work. `--label` still wins, and the job record is unchanged. |
 | pi-reopen | stance | `send` and Enter in `view` reopen verified Pi conversations after pane closure. `view` remembers the launch session, CLI operations by job ID find panes across sessions, and `status` explains refusals. |
 | checkout-tabs | hook | `layout.checkoutTabs` groups workers by checkout within the selected session, protecting all main panes while nested workers share a tab. `--block` still identifies the parent; explicitly dedicated tabs and sessions stay separate. |
-| collected-pane | hook | `cleanup JOB --done --if-reopenable COMMAND_ID` closes only the verified background pane for that collected Pi round. Plain `cleanup --done` explains a skipped close. |
+| collected-pane | hook | `cleanup JOB --done --if-reopenable COMMAND_ID` closes only the verified background pane for that collected Pi round, with no further keyboard input since submission. Plain `cleanup --done` explains a skipped close. |
 | late-done | fix | A second Pi completion status for the same saved report no longer prevents the usual pane close. |
 | narrow-pane | fix | A prompt a narrow pane wraps mid-word is still recognised as typed. |
 
@@ -74,7 +74,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `docs/protocols.md` | claude-write-guard, cli-answer, agy-acp |
 | `package-lock.json` | identity |
 | `package.json` | identity |
-| `extensions/pi-rex-status.ts` | cli-answer, reply-report, pi-reopen |
+| `extensions/pi-rex-status.ts` | cli-answer, reply-report, pi-reopen, collected-pane, late-done |
 | `scripts/check-guardrails.ts` | view |
 | `skills/rex-pack/SKILL.md` | full-access, worker-profiles, cli-answer, agy-acp, contract, operations, reply-report, round-facts, long-followups, pi-reopen, checkout-tabs, collected-pane |
 | `src/admin.ts` | worker-profiles |

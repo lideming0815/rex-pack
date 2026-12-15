@@ -52,7 +52,6 @@ import {
   waitTurn,
 } from "./pane-driver.ts";
 
-import { keepPiReport, samePiTurn } from "./pi-reopen.ts";
 import { reopenStatus } from "./reopen.ts";
 
 type PaneLive = (StatusRecord & { alive: boolean | null; unreachable?: true }) | null;
@@ -154,11 +153,16 @@ export class PaneTransport {
     return job;
   }
 
-  async send(job: Job, text: string, _commandId?: string): Promise<{ turn: null; sentAt: number }> {
+  async send(job: Job, text: string, commandId?: string): Promise<{ turn: null; sentAt: number }> {
     if (!job.block_id) throw new Error(`job ${job.id} has no pane`);
-    const kind = adapters[job.provider]?.kind;
+    const adapter = adapters[job.provider];
     const stopped = () => this.isStopped(job.id);
-    const sentAt = await send(this.rex, job.block_id, text, kind, this.clock, stopped, this.dispatch(job.id));
+    const dispatch: Dispatch = (work) =>
+      this.dispatch(job.id)(async () => {
+        if (commandId) adapter?.reopen?.armInput(job, commandId);
+        return work();
+      });
+    const sentAt = await send(this.rex, job.block_id, text, adapter?.kind, this.clock, stopped, dispatch);
     return { turn: null, sentAt };
   }
 
@@ -171,7 +175,7 @@ export class PaneTransport {
     const commandId = randomUUID();
     const fresh = { finished_at: null, failure: null, detail, speed: null, speed_note: null };
     if (!followUp) {
-      const { sentAt } = await this.send(job, text);
+      const { sentAt } = await this.send(job, text, commandId);
       const sent = ctx.store.updateIf(
         job.id,
         { turn: job.turn, maxSeq: job.event_seq },
@@ -199,7 +203,7 @@ export class PaneTransport {
     try {
       restoreReport = setAsideReport(job);
       instruction = saveInstruction(job, text);
-      ({ sentAt } = await this.send(pending, instruction.prompt));
+      ({ sentAt } = await this.send(pending, instruction.prompt, commandId));
     } catch (error) {
       if (!enterMayHaveLanded(error)) {
         restoreReport?.();
@@ -291,8 +295,8 @@ export class PaneTransport {
       const detail = status === "blocked" ? (job.detail ?? outcome.detail) : outcome.detail;
       return { ...position, status, detail, stale: true };
     }
-    const savesReply = adapters[job.provider]?.saveReplyArgs !== undefined;
-    if (outcome.status === "done" && savesReply && hasResult() && isCurrent?.()) keepPiReport(job);
+    const reopen = adapters[job.provider]?.reopen;
+    if (outcome.status === "done" && reopen && hasResult() && isCurrent?.()) reopen.keepReport(job);
     const captured = await saveScreen(this.rex, job, job.block_id);
     if (outcome.status === "done" && !hasResult()) {
       return { ...position, status: "no_result", detail: `the turn ended without writing ${report}` };
@@ -397,16 +401,15 @@ export class PaneTransport {
     if (live.state === "working" || live.state === "blocked") return `worker is ${live.state}`;
     const later = Date.parse(live.updated_at ?? "") > Date.parse(job.finished_at ?? "");
     if (!automatic && !later) return null;
-    if (job.provider !== "pi" || job.status !== "done" || live.state !== "done" || live.app !== "pi")
-      return automatic ? "cannot confirm Pi is done" : "worker status changed after completion";
+    const adapter = adapters[job.provider]?.reopen;
+    if (!adapter || job.status !== "done" || live.state !== "done" || live.app !== adapter.app)
+      return automatic ? "cannot confirm the worker is done" : "worker status changed after completion";
     if (automatic) {
       const focused = await paneFocused(this.rex, job.block_id);
       if (focused === null) return "cannot verify Rex focus";
       if (focused) return "worker pane is focused";
     }
-    const same = samePiTurn(job);
-    if (same === null) return "cannot verify the collected Pi report";
-    return same ? null : "a newer turn or changed conversation supersedes the report";
+    return adapter.keepOpenReason(job);
   }
 
   async catchUp(_ctx: Ctx, job: Job): Promise<Job> {

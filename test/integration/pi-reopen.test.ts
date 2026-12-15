@@ -14,6 +14,7 @@ import type { Group } from "../../src/view/model.ts";
 import { resolveWorker } from "../../src/workers.ts";
 import { fakeRexCli } from "../helpers/fake-rex-cli.ts";
 import { DIST_CLI } from "../helpers/mcp-harness.ts";
+import { until } from "../helpers/until.ts";
 
 // A Pi CLI with the real status extension. A missing --session-id creates a session; --session cannot.
 const PI = `
@@ -790,3 +791,97 @@ test("a pane-typed turn with identical text is not another status for the collec
   assert.match(await cli("result", id), /again: collect/);
   assert.equal(rex.read().blocks[block]?.closed, false);
 });
+
+// After the first Enter, park the TUI before Pi starts another agent or writes history.
+async function interactive(t: TestContext, mode: "normal" | "during" | "missed" = "normal") {
+  const { rex, job, cli, send, file } = await closed(t);
+  const script = PI.replace(
+    "handlers.session_start({},ctx);",
+    `
+    let key, submitted=false;
+    ctx.ui={onTerminalInput:fn=>{key=fn}};
+    handlers.session_start({},ctx);`,
+  )
+    .replace(
+      "process.stdout.write(chunk);",
+      `
+      if (submitted || ${mode !== "missed"}) key?.(chunk.toString());
+      process.stdout.write(chunk);
+      if(submitted) return;`,
+    )
+    .replace(
+      "handlers.agent_start();",
+      `handlers.agent_start(); submitted=true; ${mode === "during" ? "key?.('draft');" : ""}`,
+    );
+  writeFileSync(join(rex.dir, "pi.mjs"), script);
+  const { block_id: block, command_id: command } = JSON.parse(await send("collect"));
+  await cli("wait", job.id, "--timeout", "10s");
+  const type = async (text: string) => {
+    await cliRex("", { rexBin: rex.rexBin }).type(block, text);
+    await until(() => rex.screen(block).endsWith(text) || undefined, "Pi received terminal input");
+  };
+  const auto = async () => JSON.parse(await cli("cleanup", job.id, "--done", "--if-reopenable", command))[0];
+  return { rex, job, block, cli, file, type, auto };
+}
+
+for (const [where, text] of [
+  ["before_agent_start", "next prompt\r"],
+  ["a pending shell command", "!sleep 20 && echo FINISHED\r"],
+  ["an unsent draft", "draft"],
+  ["a draft typed during the first turn", ""],
+] as const) {
+  test(`automatic cleanup preserves ${where} even with the previous done status`, async (t) => {
+    const { rex, job, block, cli, type, auto } = await interactive(t, text ? "normal" : "during");
+    if (text) await type(text);
+    rex.setStatus(block, [{ app: "pi", state: "done", updated_at: "2099-01-01T00:00:00Z" }]);
+    const skipped = await auto();
+    assert.equal(skipped.pane, "none");
+    assert.match(skipped.reason, /input/);
+    assert.equal(JSON.parse(await cli("cleanup", job.id, "--done"))[0].pane, "none");
+    assert.match(await cli("result", job.id), /again: collect/);
+    assert.equal(rex.read().blocks[block]?.closed, false);
+  });
+}
+
+test("metadata appended after collection and terminal notifications don't count as input", async (t) => {
+  const { file, type, auto } = await interactive(t);
+  writeFileSync(file, `${JSON.stringify({ type: "custom", customType: "note", data: { ok: true } })}\n`, { flag: "a" });
+  for (const event of [
+    "\x1b[I",
+    "\x1b[O",
+    "\x1b[<0;10;1M",
+    "\x1b[21;1R",
+    "\x1b[?62;22c",
+    "\x1b[6;16;8t",
+    "\x1b[>1;0;0c",
+    "\x1b[?7u",
+    "\x1b]11;rgb:ff/ff/ff\x1b\\",
+  ])
+    await type(event);
+  assert.equal((await auto()).pane, "closed");
+});
+
+test("a missing input receipt cannot be armed by pressing Enter after collection", async (t) => {
+  const { type, auto } = await interactive(t, "missed");
+  await type("\r");
+  const result = await auto();
+  assert.equal(result.pane, "none");
+  assert.match(result.reason, /cannot verify/);
+});
+
+for (const gone of [true, false]) {
+  test(`Pi startup loss: ${gone ? "vanished pane" : "Rex outage"} is diagnosed before prompting`, async (t) => {
+    const { rex, send, script, untouched } = await closed(t);
+    renameSync(rex.rexBin, `${rex.rexBin}.original`);
+    script(
+      "rex",
+      `case "$1 $2" in
+      split*) touch '${rex.dir}/opened';;
+      'block call'|'block inspect') if [ -e '${rex.dir}/opened' ]; then exit ${gone ? 3 : 1}; fi;;
+    esac
+    exec "${rex.rexBin}.original" "$@"`,
+    );
+    await assert.rejects(send(), gone ? /exited while reopening.*arguments/ : /Rex is unreachable/);
+    untouched();
+  });
+}

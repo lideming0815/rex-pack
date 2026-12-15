@@ -60,6 +60,15 @@ After a guarded close, `send` reopened the same Pi ID in a different block and r
 Rex block discovery was restricted to the test session.
 No app-free live session, preview server or remote transport was tested.
 
+A follow-up check on the same setup delayed `before_agent_start`, ran a 20-second shell command, and typed drafts both during a turn and after collection.
+Before the input guard, all four panes closed even though Pi still needed the input; appending an unrelated extension entry prevented cleanup.
+With the guard, all four stayed open, the submitted prompt reached history once, the shell command finished, both drafts remained visible and the metadata-only case closed.
+A probe saw cursor-position, device-attribute and cell-size replies in Pi's input hook; focus reports only reached the underlying terminal stream.
+After removing a launch extension, `send` identified a worker startup exit rather than a Rex outage.
+Rex confirmed closure for 20 consecutive fresh jobs with guarded cleanup, then `send` recovered the code word and another follow-up in the same pane was eligible for cleanup.
+In a separate overlapping run, the existing writer check kept one pane while another Pi shared its directory; guarded cleanup succeeded after the other Pi exited.
+Three injected late summaries still allowed `cleanup --done`, guarded cleanup and `result` to close their respective panes.
+
 ### Tested combinations
 
 | Date (UTC) | Rex CLI (API) | Rex Server (API) | Detected by doctor (capture / submit) | Coverage |

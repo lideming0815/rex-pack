@@ -322,7 +322,7 @@ with a symbol.
    in bulk and keeps their worktrees.
    For automatic cleanup from the CLI, keep the `command_id` from that job's `done` row in `wait`.
    After collecting `result JOB --keep`, use `$RP cleanup JOB --done --if-reopenable COMMAND_ID` for that one job.
-   It checks that Pi can reopen, the report is still current, and the worker isn't focused.
+   It checks that Pi can reopen, the report is still current, the worker isn't focused and no one has typed in the pane since submission.
    Read the returned `pane` and `reason`; a deliberate skip can exit zero.
    Don't retry a skip with plain `cleanup`, which stops the job.
 6. **Clean up** once you've combined the results: `$RP cleanup` closes this pane's workers and
