@@ -138,7 +138,8 @@ function signal(pid: number | null | undefined, sig: NodeJS.Signals, group: bool
   try {
     process.kill(group ? -pid : pid, sig);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    // macOS answers EPERM, not ESRCH, for a group whose processes exited but are not reaped yet.
+    if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
 }
 
