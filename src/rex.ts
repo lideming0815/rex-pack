@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import * as terminal from "./protocol/terminal.ts";
+import { findActor } from "./sys/actor.ts";
 import {
   probeTerminal,
   type RexCallOptions,
@@ -52,12 +53,15 @@ export interface Rex {
   changed(block: string, ms: number): Promise<void>; // the next status or exit event for block, or after ms
   reachable?(): Promise<boolean>;
   sessionId?(): string | null;
+  inspectSession?(id: string): Promise<SessionInspection>;
+  callerPane?(): string | null;
+  freshSession?(): Rex;
   workerTab?: boolean;
   workerParent?: string | null;
 }
 
 /** The env without REX_SESSION and REX_BLOCK, so `rex` resolves block IDs across every session. */
-function sanitizedRexEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function sanitizedRexEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const { REX_SESSION: _session, REX_BLOCK: _block, ...rest } = env;
   return rest;
 }
@@ -117,10 +121,15 @@ export async function raceRead<T>(
 const ignore = (): undefined => undefined;
 const box = <T>(value: T) => ({ value });
 
+/** A placement check failed before the write, or Rex explicitly rejected its target. */
+export class PaneNotOpened extends Error {}
+
 const failure = (what: string, r: RunResult) => new Error(`rex ${what} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
 
 async function ok(args: string[], input?: string, opts?: RunOptions): Promise<string> {
   const r = await run(args, input, opts);
+  if (r.code === 3 && (args[0] === "split" || args[2] === "session.create"))
+    throw new PaneNotOpened(failure(args[0] as string, r).message);
   if (r.code !== 0) throw failure(args[0] as string, r);
   return r.stdout;
 }
@@ -180,6 +189,7 @@ const nonEmpty = (value: unknown): string | null => (typeof value === "string" &
 
 /** The real Rex, scoped to the session holding `session` (empty: the watched block's own session). */
 export function cliRex(session: string, proc: RexProcessOptions = {}): Rex {
+  const caller = proc.env ?? process.env;
   if (!session) proc = { ...proc, env: sanitizedRexEnv(proc.env) };
   const with_ = (opts?: RexCallOptions): RunOptions => ({ ...proc, ...opts });
   const inspect = async (block: string, opts?: RexCallOptions) =>
@@ -246,6 +256,9 @@ export function cliRex(session: string, proc: RexProcessOptions = {}): Rex {
     close: async (block) => void (await run(["block", "close", block], undefined, with_())),
     exists: async (block, opts) => (await inspect(block, opts)) === 0,
     inspect: (block, opts) => inspectBlock(block, with_(opts)),
+    inspectSession: (sid) => inspectSession(sid, proc),
+    callerPane: () => findActor(caller).pane,
+    freshSession: () => sessionRex({ attachedBlockId: null, session: null }, { ...proc, workerTab: true }),
     // rex exits 3 for a target it can't find; other failures prove nothing.
     async lookup(block, opts) {
       const code = await inspect(block, opts);
@@ -403,11 +416,11 @@ async function workerSession(target: string, inspect = inspectSession): Promise<
 const NEED_PARENT = "Specify the full parent block:<uuid> with --block (MCP: block) and --session (MCP: session)";
 
 async function verifiedWindow(sid: string, block: string, proc: RunOptions = {}, allowGone = false) {
-  if (!BLOCK_ID.test(block)) throw new Error(NEED_PARENT);
+  if (!BLOCK_ID.test(block)) throw new PaneNotOpened(NEED_PARENT);
   const info = await inspectBlock(block, proc);
   if (allowGone && info.status === "gone") return null;
   if (info.status !== "open" || info.sessionId !== sid || !info.windowId)
-    throw new Error(`Cannot verify pane in session ${sid}. ${NEED_PARENT}`);
+    throw new PaneNotOpened(`Cannot verify pane in session ${sid}. ${NEED_PARENT}`);
   return info.windowId;
 }
 
@@ -438,22 +451,13 @@ export async function workerPlacement(
 }
 
 async function workerPane(proc: RunOptions, sid: string, o: OpenPane): Promise<string> {
-  if (!SESSION_ID.test(sid)) throw new Error("Missing or invalid worker session ID");
+  if (!SESSION_ID.test(sid)) throw new PaneNotOpened("Missing or invalid worker session ID");
   const window = o.workerParent ? await verifiedWindow(sid, o.workerParent, proc, o.resume) : null;
   if (window) {
     if (o.anchor !== o.workerParent && (await verifiedWindow(sid, o.anchor, proc)) !== window)
-      throw new Error("Worker anchor is outside the parent window");
-    const args = [
-      "split",
-      "-s",
-      sid,
-      "-b",
-      o.anchor,
-      "--split",
-      o.split ?? "right",
-      "--autostart=false",
-      ...paneArgs(o),
-    ];
+      throw new PaneNotOpened("Worker anchor is outside the parent window");
+    const split = ["split", "-s", sid, "-b", o.anchor, "--split", o.split ?? "right"];
+    const args = [...split, "--autostart=false", ...paneArgs(o)];
     const block = firstBlockId(await ok(args, undefined, proc), "split");
     if (!BLOCK_ID.test(block) || block === o.anchor || block === o.workerParent)
       throw new Error("rex split returned an invalid block ID");
@@ -461,22 +465,10 @@ async function workerPane(proc: RunOptions, sid: string, o: OpenPane): Promise<s
   }
   // A window name is positional. Keep a dash-prefixed job label out of Rex's option parser.
   const name = o.label.startsWith("-") ? `worker ${o.label}` : o.label;
-  const args = [
-    "window",
-    "new",
-    "-s",
-    sid,
-    ...PANE_FLAGS,
-    "--autostart=false",
-    "--cwd",
-    o.dir,
-    name,
-    "--",
-    o.command,
-    ...o.args,
-  ];
+  const windowArgs = ["window", "new", "-s", sid, ...PANE_FLAGS, "--autostart=false", "--cwd", o.dir];
+  const args = [...windowArgs, name, "--", o.command, ...o.args];
   const r = await run(args, undefined, proc);
-  if (r.code === 3) throw new Error(`Rex session ${sid} was not found`);
+  if (r.code === 3) throw new PaneNotOpened(`Rex session ${sid} was not found`);
   if (r.code !== 0) throw failure("window new", r);
   const block = firstBlockId(r.stdout, "window new");
   if (!BLOCK_ID.test(block)) throw new Error("rex window new returned an invalid block ID");
@@ -573,6 +565,7 @@ export function sessionRex(state: HttpRexSessionState, opts: SessionRexOptions =
   let lastOpenedSessionId: string | null = null;
   return {
     ...cliRex("", proc),
+    callerPane: () => state.attachedBlockId,
     workerTab: opts.workerTab === true,
     workerParent: opts.workerParent ?? null,
     async open(o) {

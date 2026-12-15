@@ -11,6 +11,7 @@ import type { LogEvent, PendingRequest } from "../protocol/host.ts";
 import { asksSecret } from "../protocol/session.ts";
 import type { Job } from "../store.ts";
 import { inside } from "../sys/fs.ts";
+import { canReopen } from "../transport.ts";
 import {
   acceptedFields,
   chainState,
@@ -31,11 +32,6 @@ export interface Scope {
   mine?: Mine | null;
   unknown?: string | null;
 }
-/** A worker belongs to the session it was opened in, or to the session of the pane that launched it. */
-export const inSession = (job: Job, scope: Scope): boolean =>
-  job.worker_session === scope.session ||
-  scope.blocks.has(job.parent_block) ||
-  (job.block_id !== null && scope.blocks.has(job.block_id));
 
 const read = (path: string): string | null => {
   try {
@@ -88,11 +84,24 @@ type Folded = { size: number; events: LogEvent[]; state: pane.ViewState | null }
 /** One reader per panel: a job's log is folded again only after it has grown. */
 export class JobReader {
   private readonly folded = new Map<string, Folded>();
+  private readonly launchSessions = new Map<string, string | null>();
   private readonly stateDir: string;
   private readonly home: string;
   constructor(stateDir: string, home: string) {
     this.stateDir = stateDir;
     this.home = home;
+  }
+
+  inSession(job: Job, { session, blocks }: Scope): boolean {
+    if (blocks.has(job.parent_block) || (job.block_id && blocks.has(job.block_id))) return true;
+    if (job.worker_session) return job.worker_session === session;
+    // launch.json is immutable once the brief has been sent. Cache misses too for older jobs.
+    if (!job.sent_at || !canReopen(job)) return false;
+    if (!this.launchSessions.has(job.id)) {
+      const saved = attempt(() => JSON.parse(fs.readFileSync(join(job.job_dir, "launch.json"), "utf8"))?.rexSession);
+      this.launchSessions.set(job.id, typeof saved === "string" ? saved : null);
+    }
+    return this.launchSessions.get(job.id) === session;
   }
 
   private header(job: Job) {

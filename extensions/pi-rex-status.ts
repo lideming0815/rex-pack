@@ -13,6 +13,8 @@ interface PiApi {
   on(event: string, handler: Handler): void;
   registerFlag?(name: string, options: { description: string; type: "string" }): void;
   getFlag?(name: string): unknown;
+  getThinkingLevel?(): string;
+  getActiveTools?(): string[];
 }
 
 const FLAG = "rex-pack-report";
@@ -37,6 +39,22 @@ export default function (pi: PiApi) {
 
   pi.on("session_start", (_e, ctx) => {
     tui = ctx.mode === "tui";
+    const path = pi.getFlag?.(FLAG);
+    if (tui && typeof path === "string" && path && ctx.sessionManager) {
+      const session = ctx.sessionManager;
+      const current = {
+        block: process.env.REX_BLOCK,
+        id: session.getSessionId(),
+        file: session.getSessionFile(),
+        history: session.getBranch().some((e: any) => e.type === "message" && e.message?.role === "user"),
+        model: ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
+        thinking: pi.getThinkingLevel?.(),
+        tools: pi.getActiveTools?.(),
+      };
+      const proof = join(dirname(path), "pi-session.json");
+      writeFileSync(`${proof}.tmp`, JSON.stringify(current), { mode: 0o600 });
+      renameSync(`${proof}.tmp`, proof);
+    }
     report("idle");
   });
   pi.registerFlag?.(FLAG, { description: "Save each turn's last reply to this file", type: "string" });

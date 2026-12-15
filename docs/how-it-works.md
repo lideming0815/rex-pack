@@ -91,6 +91,35 @@ structured worker that has a pane form (including agy) can be switched to it wit
 checks apply before either transport starts, including when saved arguments or ask-first approvals
 select pane mode. Folder trust alone never approves project hooks.
 
+### Reopening a Pi conversation
+
+`send` and Enter in `view` can reopen a closed Pi pane, including one closed by `result`, `run` or `cleanup --done`.
+Enter only focuses the conversation; `send` starts a new round with the same job ID.
+Neither retries an interrupted turn or overrides an explicit `cancel` or `cleanup JOB`.
+
+`view --all` keeps an ordinary Pi job in its recorded launch session after both the worker and parent panes close.
+Reopening first uses the original parent window, or a new tab in the recorded Rex session if only the parent closed.
+If that session is gone, `send` uses the verified caller's window and Enter uses the panel's own window.
+Without a verifiable caller, rex-pack opens a separate Rex session rather than guessing from focus or an inherited `REX_BLOCK`.
+Older ordinary jobs without a recorded session use the same fallback when the parent disappears.
+
+The job keeps the resolved command, argument boundaries and ordinary launch session in `launch.json` instead of resolving today's worker profile.
+Older `launch.log` files work only for recognizable built-in Pi launches whose arguments can be reconstructed without guessing.
+Startup messages, unknown options and jobs without a recorded Pi ID cannot be reopened safely.
+Pi's session file must still match the original directory and ID and contain conversation history.
+The new pane uses `--session`, never the create-if-missing `--session-id`.
+Before any prompt, the bundled extension confirms the block, file, session ID, loaded history, model and thinking level, and rex-pack checks for extra tools when it recorded the original list.
+
+`status JOB` returns `reopen: { available, reason }` for a closed Pi pane; `send` checks again under the job lock.
+Rex resume records identify an open Pi conversation by ID or file, even when Pi started in another directory.
+Without a usable record, another Pi in the working directory blocks reopening; close it before retrying.
+A manually started Pi outside Rex that opened the file from a different directory may be invisible, so close it first.
+If Rex explicitly rejects a missing target, check the location and retry.
+An unconfirmed pane creation leaves a `reopening` file in the job directory to prevent another open.
+Inspect Rex, close any pane left by the attempt and only then remove that file.
+If submission itself was uncertain, inspect the conversation rather than resending the prompt.
+Overlapping sends that found the pane closed cannot both start a follow-up; sends to an open pane retain the usual busy-worker check.
+
 ## Durability and recovery
 
 Structured workers (protocol 2) are built so a crash never loses a turn or sends it twice.
@@ -199,6 +228,8 @@ Use a full `session:<uuid>` or exact unique label and a full `block:<uuid>`. Wit
 `--block`, the session must contain exactly one pane. Use `--session "$session" --tab`
 for a separate background tab or `--new-session` alone for a fresh session. Save job IDs for
 follow-up outside Rex. Targeting a pane does not give you control of its jobs.
+With job IDs, the CLI looks up each worker across Rex sessions, even in a mixed `wait` or `cleanup`.
+Without IDs, `cleanup` still selects only the current pane's jobs.
 If Rex confirms that the specified parent pane is gone, `resume` opens a tab in the
 recorded session. It cannot recreate a missing session.
 MCP uses `session`, `block`, `tab` and `new_session`. Untargeted HTTP launches still

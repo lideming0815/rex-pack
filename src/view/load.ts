@@ -5,7 +5,7 @@ import { type Checkout, readCheckout } from "./checkout.ts";
 import { forgeOf, lookupReview, type ReviewLookup } from "./ci.ts";
 import { madeTrees, ownedBy } from "./mine.ts";
 import { type Group, type Material, type Row, rowState, sortGroups } from "./model.ts";
-import { inSession, type JobReader, type Scope, scanMaterials } from "./sources.ts";
+import { type JobReader, type Scope, scanMaterials } from "./sources.ts";
 
 export interface LoadDeps {
   store: Pick<Store, "list"> & Partial<Pick<Store, "operations">>;
@@ -55,7 +55,7 @@ export class Loader {
     const [every, log] = [store.list(), store.operations?.() ?? []];
     const mine = scope.mine ? ownedBy(scope.mine, every, log) : null;
     const narrow = mine !== null && !this.all;
-    const listed = every.filter((job) => (narrow ? mine.jobs.has(job.id) : inSession(job, scope)));
+    const listed = every.filter((job) => (narrow ? mine.jobs.has(job.id) : this.deps.reader.inSession(job, scope)));
     const here = madeTrees(log, (row) => row.actor_pane !== null && scope.blocks.has(row.actor_pane));
     const trees = [...(mine?.trees ?? []), ...(narrow ? [] : here)].filter((path) => existsSync(path));
     const jobs = listed.map((job) => this.deps.reader.observed(job));

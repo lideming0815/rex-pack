@@ -5,11 +5,12 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Approvals, type Config, type WorkerConfig, workerConfig } from "./config.ts";
 import type { HostSpec } from "./protocol/host.ts";
+import type { Job } from "./store.ts";
 import { isExecutableFile, resolveCommand, searchPath } from "./sys/process.ts";
 
+import { PI_REX_STATUS, preparePi, savePiLaunch } from "./transports/pi-reopen.ts";
+
 export const CLAUDE_WORKER = fileURLToPath(new URL("../libexec/claude-worker", import.meta.url));
-/** Pi extension that reports Pi's state to Rex (Pi has no built-in Rex status). */
-const PI_REX_STATUS = fileURLToPath(new URL("../extensions/pi-rex-status.ts", import.meta.url));
 export type Kind = "claude" | "codex" | "grok" | "gemini" | "muse";
 
 interface Adapter {
@@ -33,6 +34,18 @@ interface Adapter {
   args: string[];
   /** Flags that start the CLI on a session ID rex-pack chose, so the job records which session it is. */
   sessionArgs?: (id: string) => string[];
+  reopen?: {
+    save(job: Job, command: string, args: string[], rexSession: string | null): void;
+    prepare(
+      job: Job,
+      id: string,
+    ): Promise<{
+      command: string;
+      args: string[];
+      rexSession: string | null;
+      ready(block: string): boolean;
+    }>;
+  };
   /** Whether wait may approve the worker's own writes inside the job folder. */
   approveWritesInJobDir: boolean;
   tested: boolean;
@@ -191,6 +204,7 @@ const specs: Record<string, Spec> = {
     saveReplyArgs: (jobDir) => ["--rex-pack-report", join(jobDir, "result.md")],
     neverAsks: true,
     sessionArgs: (id) => ["--session-id", id],
+    reopen: { save: savePiLaunch, prepare: preparePi },
   },
   muse: {
     label: "Muse",

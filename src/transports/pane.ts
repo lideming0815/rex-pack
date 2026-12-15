@@ -53,6 +53,8 @@ import {
   waitTurn,
 } from "./pane-driver.ts";
 
+import { reopenStatus } from "./reopen.ts";
+
 type PaneLive = (StatusRecord & { alive: boolean | null; unreachable?: true }) | null;
 
 /** The typed failure a preflight wrote to `path`, or null when it wrote none that parses. */
@@ -133,6 +135,11 @@ export class PaneTransport {
     }
     const log = `${worker.command} ${args.join(" ")}\nin ${job.workdir}\n${JSON.stringify(started)}\n`;
     writeFileSync(join(job.job_dir, "launch.log"), log);
+    if (started.ok && job.native_session_id && worker.adapter.reopen) {
+      // Rex may supply only REX_BLOCK; the parent identity need not be a Rex session.
+      const home = !job.worker_session && !this.rex.workerTab && (await this.rex.inspect?.(started.block));
+      worker.adapter.reopen.save(job, executable, args, home && home.status === "open" ? home.sessionId : null);
+    }
     const detail = [started.ok ? "" : started.detail, worker.launchDetail].filter(Boolean).join("; ");
     const shown = diagnostic === undefined ? undefined : [diagnostic, worker.launchDetail].filter(Boolean).join("; ");
     return detail ? { ...started, detail, ...(shown !== undefined ? { diagnostic: shown } : {}) } : started;
@@ -323,9 +330,10 @@ export class PaneTransport {
     return { ...row, status: "running", detail: outcome.detail, stalled: true, ...activity };
   }
 
-  async status(_ctx: Ctx, job: Job) {
+  async status(ctx: Ctx, job: Job) {
     const pane = await this.live(job);
-    return { job, pane, requests: [], failure: job.failure, ...(await this.activity(job, pane)) };
+    const reopen = !pane || pane.unreachable ? await reopenStatus(ctx, job, !!pane) : {};
+    return { job, pane, requests: [], failure: job.failure, ...reopen, ...(await this.activity(job, pane)) };
   }
 
   /** Quiet time is only reported while the turn is confirmed running and its screen could be read. */

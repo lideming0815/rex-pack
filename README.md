@@ -14,7 +14,7 @@
 > [!IMPORTANT]
 > This is **rex-pack-ledger**, a distribution of [rex-pack](https://github.com/boundsj/rex-pack) for a parent agent
 > that hands out work and is not watching the panes. It adds kept reports and an operation log, answers from the
-> parent, and a read-only session panel; the command is still `rex-pack`. [FORK.md](FORK.md) lists every difference
+> parent, and a session panel; the command is still `rex-pack`. [FORK.md](FORK.md) lists every difference
 > from upstream and how upstream's changes are taken in. `rex-pack doctor` prints the version, which ends in the
 > upstream commit it is based on.
 
@@ -325,7 +325,13 @@ shows the session that runs it; `--job`, `--worktree`, `--agent-session` and `--
 **12** if one is waiting out a usage limit, **13** if a pane worker stalled under `--stall-after`, and
 **124** if one is still working (just `wait` again).
 
-`view` is a read-only panel of what the agent session in this pane launched or acted on, grouped by checkout, with the
+**Following up after closing a Pi pane.** Run `rex-pack send JOB "…"`, then `wait` and `result` as usual.
+`send` reopens the original conversation under the same job ID; `resume` is still for interrupted turns.
+For a closed Pi pane, `status JOB` reports `reopen.available` and, when false, `reopen.reason`.
+A missing conversation, an unverified writer or an explicit `cancel` or `cleanup JOB` stops the follow-up before any input.
+See [how reopening works](docs/how-it-works.md#reopening-a-pi-conversation).
+
+`view` shows what the agent session in this pane launched or acted on, grouped by checkout, with the
 worktrees it made through rex-pack. `a` (or `--all`) switches to every worker of the Rex session, which is also what it
 shows, with the reason, when it cannot tell which agent session runs in the pane.
 Each checkout shows its branch, the lines it adds and removes since it left `origin`'s default branch
@@ -341,8 +347,9 @@ folder's other files follow, and a folder that links out of the repository is no
 first line is not quoted in the list when its turn asked for a secret. `[` and `]` move through the
 files, and the selected one is read in the panel itself. `o` opens it in its app: beside the Rex app
 through macOS, from another computer through `rex open`, which needs Remote Control turned on in
-Rex's settings. A file that is not a document opens as text, so a script is never run. Enter jumps to
-the worker's pane or opens the pull request; the panel never answers, approves, sends, or cancels.
+Rex's settings. A file that is not a document opens as text, so a script is never run.
+Enter jumps to the worker's pane, reopening a closed Pi conversation if necessary, or opens the pull request.
+The panel never answers, approves, sends, or cancels.
 `--once` prints it without file contents and exits.
 
 ## 🔌 MCP server

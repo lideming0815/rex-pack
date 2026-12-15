@@ -1,13 +1,14 @@
-// `rex-pack view`: the read-only panel of a Rex session's workers, grouped by the checkout they work in.
+// `rex-pack view`: the panel of a Rex session's workers, grouped by the checkout they work in.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { stateRoot } from "../lifecycle.ts";
-import { inspectSession } from "../rex.ts";
+import { cliRex, inspectSession, sanitizedRexEnv } from "../rex.ts";
 import { Store } from "../store.ts";
 import { findActor } from "../sys/actor.ts";
 import { run as rex } from "../sys/rex-command.ts";
+import { openJobPane } from "../transport.ts";
 import { detectRenderOptions, positiveInt } from "../ui/format.ts";
 import { type HelpDoc, renderHelp } from "../ui/help.ts";
 import { type Actions, type PanelDeps, printOnce, runPanel } from "./app.ts";
@@ -18,7 +19,7 @@ import { JobReader, type Scope } from "./sources.ts";
 
 const HELP: HelpDoc = {
   name: "rex-pack view",
-  tagline: "a read-only panel of this agent session's workers and worktrees, with PR and CI state.",
+  tagline: "a panel of this agent session's workers and worktrees, with PR and CI state.",
   sections: [
     {
       title: "Usage",
@@ -36,7 +37,7 @@ const HELP: HelpDoc = {
   notes: [
     {
       label: "Keys",
-      text: "Up/Down select · Enter jump to the pane or open the PR · Tab or 1-4 switch page · [ ] other turn or file · o open in its app · y copy ID · a this agent session or the whole Rex session · r refresh · q close",
+      text: "Up/Down select · Enter jump to the pane (reopen closed Pi conversations) or open the PR · Tab or 1-4 switch page · [ ] other turn or file · o open in its app · y copy ID · a this agent session or the whole Rex session · r refresh · q close",
     },
     {
       label: "PR and CI",
@@ -68,8 +69,20 @@ async function openBlocks(session: string, env: NodeJS.ProcessEnv): Promise<Set<
   return new Set(listed.code === 0 ? listed.stdout.split("\n").filter((line) => line.startsWith("block:")) : []);
 }
 
-const rexActions = (env: NodeJS.ProcessEnv): Actions => ({
-  focus: async (block) => (await rex(["focus", "--", block], undefined, { env, timeoutMs: 5_000 })).code === 0,
+const rexActions = (env: NodeJS.ProcessEnv, stateDir: string): Actions => ({
+  async reopen(id) {
+    const store = new Store(join(stateDir, "jobs.sqlite"));
+    try {
+      const parentBlock = store.get(id).parent_block;
+      return await openJobPane({ store, stateDir, parentBlock, rex: cliRex("", { env }), config: {} }, id);
+    } finally {
+      store.close();
+    }
+  },
+  focus: async (block, acrossSessions) => {
+    const opts = { env: acrossSessions ? sanitizedRexEnv(env) : env, timeoutMs: 5_000 };
+    return (await rex(["focus", "--", block], undefined, opts)).code === 0;
+  },
   open: (target) => openTarget(target, env),
 });
 
@@ -136,7 +149,7 @@ export async function runView(raw: string[], io: ViewCliIo): Promise<number> {
         ...shared,
         input: process.stdin,
         output: process.stdout,
-        actions: rexActions(env),
+        actions: rexActions(env, stateDir),
         color: look.color,
       };
       return await runPanel(panel);

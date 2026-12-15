@@ -1,5 +1,6 @@
-// The interactive session panel: a full-screen, read-only view that redraws as the jobs move.
-import { wrapWidth } from "../ui/format.ts";
+// The interactive session panel redraws as the jobs move.
+import { canReopen } from "../transport.ts";
+import { singleLine, wrapWidth } from "../ui/format.ts";
 import { type Detail, detailOf } from "./detail.ts";
 import type { Loader } from "./load.ts";
 import { type Group, type Item, isActive, itemsOf } from "./model.ts";
@@ -8,7 +9,8 @@ import type { JobReader } from "./sources.ts";
 
 /** What the panel may do outside itself. It never answers, approves, sends or cancels. */
 export interface Actions {
-  focus(block: string): Promise<boolean>;
+  focus(block: string, acrossSessions?: boolean): Promise<boolean>;
+  reopen?(id: string): Promise<string>;
   /** Null once it is open, else why it is not. */
   open(target: string): Promise<string | null>;
 }
@@ -30,7 +32,7 @@ export interface PanelDeps {
 function hintOf(item: Item | undefined, detail: Detail, showing: Loader["showing"]): string {
   const keys = [
     "↑↓ 选择",
-    activate(item, startUi()).effect && (item?.row ? "⏎ 跳转" : "⏎ 打开 PR"),
+    activate(item, startUi()).effect && (item?.row ? (item.row.job.block_id ? "⏎ 跳转" : "⏎ 重开并跳转") : "⏎ 打开 PR"),
     detail.tabs.length > 1 && "Tab 切页",
     detail.steps > 1 && detail.stepName && `[ ] ${detail.stepName}`,
     "PgUp/PgDn 滚动",
@@ -99,6 +101,7 @@ export type Effect =
   | { kind: "refresh" }
   | { kind: "scope" }
   | { kind: "focus"; block: string }
+  | { kind: "reopen"; id: string }
   | { kind: "open"; target: string }
   | { kind: "copy"; text: string };
 type Reduced = { ui: Ui; effect?: Effect };
@@ -113,7 +116,9 @@ interface Position {
 function activate(item: Item | undefined, ui: Ui): Reduced {
   if (!item) return { ui };
   if (item.row) {
-    const block = item.row.job.block_id;
+    const { job } = item.row;
+    if (canReopen(job)) return { ui, effect: { kind: "reopen", id: job.id } };
+    const block = job.block_id;
     return block
       ? { ui, effect: { kind: "focus", block } }
       : { ui: { ...ui, toast: "这个子会话的窗格已经关闭，内容都在下面几页里" } };
@@ -229,6 +234,16 @@ export async function printOnce(deps: OnceDeps, s: Omit<Screen, "height">): Prom
   return `${lines.slice(0, -1).join("\n")}\n`;
 }
 
+async function jump(actions: Actions, effect: Extract<Effect, { kind: "focus" | "reopen" }>, signal: AbortSignal) {
+  try {
+    const block = effect.kind === "focus" ? effect.block : await actions.reopen?.(effect.id);
+    if (block && !signal.aborted && (await actions.focus(block, effect.kind === "reopen"))) return null;
+    return "跳不过去：这个窗格已经不在了";
+  } catch (error) {
+    return `无法重开：${singleLine(error instanceof Error ? error.message : String(error))}`;
+  }
+}
+
 /** Run the panel until it is closed. Resolves to the exit code. */
 export function runPanel(deps: PanelDeps): Promise<number> {
   const { input, output, loader } = deps;
@@ -236,7 +251,7 @@ export function runPanel(deps: PanelDeps): Promise<number> {
   let groups: Group[] = [];
   let tick = 0;
   let busy = false;
-  let closed = false;
+  let opening = false;
   const leaving = new AbortController();
   const screen = (): Screen => ({
     width: output.columns ?? 100,
@@ -246,7 +261,7 @@ export function runPanel(deps: PanelDeps): Promise<number> {
   });
   // INVARIANT: nothing is written once the panel has left the alternate screen, whatever was still under way.
   const draw = () => {
-    if (closed) return;
+    if (leaving.signal.aborted) return;
     const lines = renderFrame(frameOf(groups, ui, deps, screen(), tick), screen());
     // Each line is cleared before it is written: clearing after a full-width line would erase its last column.
     output.write(`\x1b[?2026h\x1b[H${lines.map((line) => `\x1b[2K${line}\x1b[0m`).join("\r\n")}\x1b[?2026l`);
@@ -267,8 +282,7 @@ export function runPanel(deps: PanelDeps): Promise<number> {
   };
   return new Promise((done) => {
     const close = (code: number) => {
-      if (closed) return;
-      closed = true;
+      if (leaving.signal.aborted) return;
       leaving.abort();
       clearInterval(timer);
       input.off("data", onData);
@@ -293,9 +307,14 @@ export function runPanel(deps: PanelDeps): Promise<number> {
       if (effect.kind === "copy") {
         output.write(`\x1b]52;c;${Buffer.from(effect.text).toString("base64")}\x07`);
         ui = { ...ui, toast: `已复制 ${effect.text}` };
-      } else if (effect.kind === "focus") {
-        if (await deps.actions.focus(effect.block)) return close(0);
-        ui = { ...ui, toast: "跳不过去：这个窗格已经不在了" };
+      } else if (effect.kind === "reopen" || effect.kind === "focus") {
+        if (opening) return;
+        opening = true;
+        if (effect.kind === "reopen") ui = { ...ui, toast: "正在查找原对话…" };
+        const toast = await jump(deps.actions, effect, leaving.signal);
+        opening = false;
+        if (toast === null) return close(0);
+        ui = { ...ui, toast };
       } else {
         const failed = await deps.actions.open(effect.target);
         ui = { ...ui, toast: failed === null ? `已打开 ${effect.target}` : `打不开：${failed} · ${effect.target}` };
@@ -304,7 +323,7 @@ export function runPanel(deps: PanelDeps): Promise<number> {
     };
     const onData = (chunk: Buffer | string) => {
       for (const key of parseKeys(chunk.toString())) {
-        if (closed) return;
+        if (leaving.signal.aborted) return;
         const reduced = pressKey(ui, key, compose(groups, ui, deps, screen()));
         ui = reduced.ui;
         if (reduced.effect) void run(reduced.effect);
