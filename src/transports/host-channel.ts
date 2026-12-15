@@ -30,6 +30,7 @@ import {
 } from "../host/state.ts";
 import { paneName } from "../jobfiles.ts";
 import type { HostOptions, TurnOutcome } from "../lifecycle.ts";
+import type { Placement } from "../placement.ts";
 import {
   type InterruptionReason,
   type LogEvent,
@@ -325,15 +326,7 @@ export class HostChannel {
     return callControl(hostDir, started.socketPath ?? join(hostDir, "host.sock"), op, timeoutMs);
   }
 
-  protected openHost(
-    job: Job,
-    dir: string,
-    specFile: string,
-    anchor: string,
-    split: "right" | "below",
-    epoch: number,
-    session?: string,
-  ) {
+  protected openHost(job: Job, dir: string, specFile: string, place: Placement, epoch: number, session?: string) {
     const entry = this.options.hostEntrypoint ?? DEFAULT_HOST_ENTRYPOINT;
     const args = [...(entry.endsWith(".ts") ? ["--experimental-strip-types"] : []), entry, "--spec", specFile];
     const where = session ? { session } : {};
@@ -342,8 +335,9 @@ export class HostChannel {
       label: paneName(job),
       command: process.execPath,
       args,
-      anchor,
-      split,
+      anchor: place.anchor,
+      split: place.split,
+      ...(place.checkout && { checkout: place.checkout }),
       workerSession: job.worker_session,
       workerParent: job.worker_parent,
       resume: epoch > 1,

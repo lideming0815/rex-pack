@@ -98,7 +98,8 @@ Enter only focuses the conversation; `send` starts a new round with the same job
 Neither retries an interrupted turn or overrides an explicit `cancel` or `cleanup JOB`.
 
 `view --all` keeps an ordinary Pi job in its recorded launch session after both the worker and parent panes close.
-Reopening first uses the original parent window, or a new tab in the recorded Rex session if only the parent closed.
+By default, reopening first uses the original parent window, or a new tab in the recorded Rex session if only the parent closed.
+With [checkout tabs](#worker-placement), it uses the same session selection but groups the worker by checkout.
 If that session is gone, `send` uses the verified caller's window and Enter uses the panel's own window.
 Without a verifiable caller, rex-pack opens a separate Rex session rather than guessing from focus or an inherited `REX_BLOCK`.
 Older ordinary jobs without a recorded session use the same fallback when the parent disappears.
@@ -216,7 +217,32 @@ right. Later workers stack below the newest open worker in the same window and s
 Workers moved to other windows are skipped. Replacing a worker in place keeps its position.
 This applies to every playbook. With a reliable Rex parent, omit placement flags.
 
+### Checkout tabs (opt-in)
+
+Run `rex-pack config set layout.checkoutTabs true` to keep the main pane's size and focus unchanged.
+`rex-pack config unset layout.checkoutTabs` restores the default for future opens without moving existing panes.
+The same rule applies to launches, structured replacements and Pi conversations reopened with `send` or Enter in `view`.
+The setting changes where a worker appears within a session, not which session a launch or recovery uses.
+Enter still focuses the conversation after opening it and reads only the layout setting, not today's worker profiles.
+
+Within the target Rex session, workers in subdirectories of one Git checkout share a tab; linked worktrees are separate.
+Outside Git, the working directory itself identifies the group.
+The first worker opens a background tab named for the folder, with the usual task name on its pane.
+Later workers split below the newest matching worker, even if another parent launched it.
+If a worker dispatches more work for its own checkout, it splits a peer in its tab first, or its own pane if it has no peer there.
+Rex-pack checks open job panes, not tab names, under the layout lock.
+A tab containing a main pane (a dispatcher that is not itself a worker) is never a checkout tab, even if it still has workers from the default layout.
+An extra shell in a worker tab is fine.
+Rex-pack leaves moved panes alone and skips removed worktrees and workers launched with `--tab` or `--new-session`.
+When the last worker closes, the next open creates a new tab with the same name.
+
+Creating a background tab with separate tab and pane labels requires API 31 or later on both ends and the advertised `session.new_window` arguments.
+If `rex-pack doctor` cannot confirm support, new checkout tabs fail before opening rather than resizing the main pane.
+
+### Explicit placement
+
 For a shared backend such as Codex, ask for the intended session and full parent block ID.
+With checkout tabs enabled, `--block` still identifies the verified parent; rex-pack chooses the split target.
 Reuse both for each worker. Focus, `rex whoami` and inherited IDs can belong to another pane.
 
 ```sh

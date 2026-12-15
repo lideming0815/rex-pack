@@ -1,6 +1,6 @@
 import { canSubmit, INPUT_API } from "./protocol/terminal.ts";
 import { canIdentifyPi } from "./sys/pi-writers.ts";
-import { probeTerminal, rexVersions } from "./sys/rex-command.ts";
+import { canOpenCheckoutTab, probeTerminal, rexVersions } from "./sys/rex-command.ts";
 
 export async function doctor(env: NodeJS.ProcessEnv = process.env, explain = false) {
   const opts = { env, timeoutMs: 5000 };
@@ -12,7 +12,9 @@ export async function doctor(env: NodeJS.ProcessEnv = process.env, explain = fal
     cli,
     server,
     capabilities: { activeArea: format ?? null, input: input ?? null },
-    ...(explain && server ? { piSessions: await canIdentifyPi(env) } : {}),
+    ...(explain && server
+      ? { piSessions: await canIdentifyPi(env), checkoutTabs: await canOpenCheckoutTab(opts, { cli, server }) }
+      : {}),
     pane: server
       ? {
           capture: format ? "active" : "scrollback",
@@ -24,7 +26,7 @@ export async function doctor(env: NodeJS.ProcessEnv = process.env, explain = fal
 
 export type DoctorReport = Awaited<ReturnType<typeof doctor>>;
 
-export function formatDoctor({ cli, server, capabilities, pane, piSessions }: DoctorReport): string {
+export function formatDoctor({ cli, server, capabilities, pane, piSessions, checkoutTabs }: DoctorReport): string {
   const describe = (info: DoctorReport["cli"]) => (info ? `${info.version} (API ${info.apiRevision})` : "unavailable");
   const lines = [`Rex CLI       ${describe(cli)}`, `Rex Server    ${describe(server)}`];
   if (!cli) lines.push("Check that rex version --json --autostart=false works on your PATH.");
@@ -34,6 +36,7 @@ export function formatDoctor({ cli, server, capabilities, pane, piSessions }: Do
       `Pane capture  ${pane.capture === "active" ? "Active screen" : "Screen and scrollback"}`,
       `Pane submit   ${pane.submit === "atomic" ? "Atomic paste and Enter" : "Type, check echo, then Enter"}`,
       `Pi reopen     ${piSessions ? "Can check Rex session records" : "Refuse when another Pi shares the directory"}`,
+      `Checkout tabs ${checkoutTabs ? "Available" : "Unavailable (need API 31+ and session.new_window with focus and labels)"}`,
     );
     if (capabilities.activeArea === null || capabilities.input === null)
       lines.push("Some capabilities could not be confirmed. Run doctor again after checking the connection.");

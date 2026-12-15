@@ -38,6 +38,7 @@ import {
   unresolvedSend,
   writeOutcome,
 } from "../lifecycle.ts";
+import { checkoutLayout } from "../placement.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
 import { type ResumeDecision, recentAutoResumeCount, reserveAutoResume } from "../resume.ts";
 import { paneState } from "../rex.ts";
@@ -476,6 +477,7 @@ export class HostTransport extends HostProcess {
       const budget = deadline !== undefined ? { deadline } : timeoutMs !== undefined ? { timeoutMs } : {};
       outcome = await this.takeover(job, plan, {
         ...place,
+        ...checkoutLayout(ctx, job, run),
         ended: run.ended,
         ...session,
         ...budget,

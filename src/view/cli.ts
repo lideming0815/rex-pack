@@ -3,11 +3,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { loadLayout } from "../config.ts";
 import { stateRoot } from "../lifecycle.ts";
 import { cliRex, inspectSession, sanitizedRexEnv } from "../rex.ts";
 import { Store } from "../store.ts";
 import { findActor } from "../sys/actor.ts";
-import { run as rex } from "../sys/rex-command.ts";
+import { run as rex, sessionBlocks } from "../sys/rex-command.ts";
 import { openJobPane } from "../transport.ts";
 import { detectRenderOptions, positiveInt } from "../ui/format.ts";
 import { type HelpDoc, renderHelp } from "../ui/help.ts";
@@ -64,9 +65,7 @@ const OPTIONS = {
 
 /** The blocks now open in a session; none when Rex cannot say, so only workers opened in it are matched. */
 async function openBlocks(session: string, env: NodeJS.ProcessEnv): Promise<Set<string>> {
-  const args = ["block", "ls", "-s", session, "--autostart=false", "-q", "--short=false"];
-  const listed = await rex(args, undefined, { env, timeoutMs: 5_000 });
-  return new Set(listed.code === 0 ? listed.stdout.split("\n").filter((line) => line.startsWith("block:")) : []);
+  return sessionBlocks(session, { env, timeoutMs: 5_000 }).catch(() => new Set<string>());
 }
 
 const rexActions = (env: NodeJS.ProcessEnv, stateDir: string): Actions => ({
@@ -74,7 +73,7 @@ const rexActions = (env: NodeJS.ProcessEnv, stateDir: string): Actions => ({
     const store = new Store(join(stateDir, "jobs.sqlite"));
     try {
       const parentBlock = store.get(id).parent_block;
-      return await openJobPane({ store, stateDir, parentBlock, rex: cliRex("", { env }), config: {} }, id);
+      return await openJobPane({ store, stateDir, parentBlock, rex: cliRex("", { env }), config: loadLayout() }, id);
     } finally {
       store.close();
     }

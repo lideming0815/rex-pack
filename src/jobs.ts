@@ -28,6 +28,7 @@ import {
   settled,
   stopRequested,
 } from "./lifecycle.ts";
+import { checkoutLayout } from "./placement.ts";
 import type { Decision } from "./protocol/session.ts";
 import { Failure } from "./protocol/session.ts";
 import type { ResumeDecision } from "./resume.ts";
@@ -83,6 +84,7 @@ export async function launch(ctx: Ctx, opts: LaunchOptions): Promise<Job> {
     const started = await t.launch(job, {
       worker,
       ...place,
+      ...(!ctx.rex.workerTab && checkoutLayout(ctx, job)),
       opened: (block) => {
         if (block) {
           const sid = ctx.rex.sessionId?.();

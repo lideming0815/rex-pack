@@ -11,6 +11,7 @@ import {
   stopRequested,
   withDispatchLock,
 } from "../lifecycle.ts";
+import { checkoutLayout } from "../placement.ts";
 import { PaneNotOpened, paneState, safeReplyText } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { adapters } from "../workers.ts";
@@ -117,7 +118,7 @@ async function reopen(ctx: Ctx, job: Job) {
     if (stopped(ctx, job)) throw new Error("job was stopped; launch a new job");
     writeFileSync(opening(job), iso(ctx), { flag: "wx", mode: 0o600 });
     try {
-      const opened = await rex.open(pane);
+      const opened = await rex.open({ ...pane, ...checkoutLayout(ctx, job) });
       if (
         !opened.startsWith("block:") ||
         opened === pane.anchor ||

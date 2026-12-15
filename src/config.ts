@@ -48,6 +48,7 @@ export const Config = z.strictObject({
   retry: RetryConfig.optional(),
   mcp: McpConfig.optional(),
   stack: StackConfig.optional(),
+  layout: z.strictObject({ checkoutTabs: flag }).optional(),
 });
 export type Config = z.infer<typeof Config>;
 
@@ -70,6 +71,16 @@ export function loadConfig(path = configPath()): Config {
   return parsed.data;
 }
 
+/** Reopening uses the saved worker command, not today's worker settings. */
+export function loadLayout(path = configPath()): Pick<Config, "layout"> {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return z.object({ layout: Config.shape.layout }).parse(value);
+  } catch {
+    return {};
+  }
+}
+
 export function saveConfig(config: Config, path = configPath()): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileAtomic(path, `${JSON.stringify(Config.parse(config), null, 2)}\n`, 0o666);
@@ -81,6 +92,10 @@ export function workerConfig(config: Config, name: string): WorkerConfig | undef
 
 /** Apply `NAME.FIELD VALUE`, or remove it when value is undefined. `retry.FIELD` sets the global default. */
 export function setField(config: Config, key: string, value: string | undefined): Config {
+  if (key === "layout.checkoutTabs") {
+    const { layout: _, ...next } = config;
+    return value === undefined ? next : { ...next, layout: { checkoutTabs: booleanValue(key, value) } };
+  }
   const parts = key.split(".");
   if (parts[0] === "stack") return setStackField(config, parts.slice(1), value);
   // Only the global retry keys are reserved: any other `retry.FIELD` names a worker called "retry".

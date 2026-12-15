@@ -22,7 +22,7 @@ type TurnResult =
 export type Dispatch = <T>(work: () => Promise<T>) => Promise<T>;
 const direct: Dispatch = (work) => work();
 type Guard = { isStopped?: (() => boolean) | undefined; dispatch?: Dispatch };
-type PaneSpec = Pick<OpenPane, "dir" | "label" | "command" | "args" | "anchor" | "split">;
+type PaneSpec = Pick<OpenPane, "dir" | "label" | "command" | "args" | "anchor" | "split" | "checkout">;
 type StartOptions = PaneSpec & Guard & { kind?: Kind; trust: boolean; timeoutMs?: number; opened?(b: string): void };
 const STOPPED_WAITING = "stopped waiting: another job needs attention";
 const UNREACHABLE = "Rex is unreachable; worker status could not be confirmed";
@@ -67,8 +67,16 @@ function namesDir(screen: string, dir: string): boolean {
 export async function start(rex: Rex, o: StartOptions, clock = realClock): Promise<StartResult> {
   let block: string;
   try {
-    const { dir, label, command, args, anchor, split } = o;
-    block = await rex.open({ dir, label, command, args, anchor, ...(split ? { split } : {}) });
+    const { dir, label, command, args, anchor, split, checkout } = o;
+    block = await rex.open({
+      dir,
+      label,
+      command,
+      args,
+      anchor,
+      ...(split ? { split } : {}),
+      ...(checkout && { checkout }),
+    });
   } catch (e) {
     o.opened?.("");
     const [detail, diagnostic] = [safeReplyText(e), e instanceof Error ? e.message : String(e)];

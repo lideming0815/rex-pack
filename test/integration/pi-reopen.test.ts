@@ -166,6 +166,32 @@ test("a closed Pi worker reopens once for concurrent sends, preserving argv, rep
   assert.equal(readFileSync(file, "utf8").match(/alpha|beta/g)?.length, 1);
 });
 
+test("checkout tabs: Pi reopens in the same named tab, then joins an open peer even after parent closure", async (t) => {
+  const { cli, job, rex, parent, send, env, store } = await closed(t);
+  const pi = { args: ["--session-dir", join(rex.dir, "history")], model: "test/a", effort: "high" };
+  writeFileSync(env.REX_PACK_CONFIG!, JSON.stringify({ layout: { checkoutTabs: true }, workers: { pi } }));
+  store.update(job.id, { worker_parent: parent.blockId, worker_session: parent.sessionId });
+  const first = JSON.parse(await send("first reopen"));
+  assert.notEqual(rex.read().blocks[first.block_id]?.window, parent.windowId);
+  await cli("wait", job.id, "--timeout", "5s");
+  await cli("result", job.id);
+  const peer = JSON.parse(await cli("launch", "-w", "pi", "-d", job.workdir, "-t", "peer"));
+  rex.update((world) => {
+    world.blocks[parent.blockId]!.closed = true;
+  });
+  const next = JSON.parse(await send("second reopen"));
+  const blocks = rex.read().blocks;
+  assert.equal(blocks[next.block_id]?.window, blocks[peer.block_id]?.window);
+  assert.notEqual(blocks[next.block_id]?.window, blocks[first.block_id]?.window);
+  const labels = rex
+    .calls()
+    .filter((c) => c.args[1] === "call" && c.args[2] === "session.new_window")
+    .map((c) => JSON.parse(c.stdin!).window_label);
+  assert.equal(labels.length, 2);
+  assert.match(labels[0], /work/);
+  assert.equal(labels[0], labels[1]);
+});
+
 test("a stale Pi block and an old launch.log still reopen the exact session", async (t) => {
   const { job, send, store, cli } = await closed(t);
   store.update(job.id, { block_id: "block:gone" });
@@ -506,6 +532,45 @@ test("Pi: Enter can focus a restored tab in another session without inheriting t
   assert.deepEqual(focus.env, { REX_BLOCK: null, REX_SESSION: null });
   untouched();
 });
+
+for (const enabled of [false, true]) {
+  test(`checkout repair: Enter ignores invalid worker settings with checkout tabs ${enabled}`, async (t) => {
+    const { rex, env, parent, store, job, untouched } = await closed(t);
+    const layout = enabled ? { checkoutTabs: true } : {};
+    writeFileSync(env.REX_PACK_CONFIG!, JSON.stringify({ workers: { pi: { model: 42 } }, layout }));
+    rex.update((world) => {
+      world.force = [{ prefix: ["focus"], code: 0, stdout: "" }];
+    });
+    const panel = `
+      process.stdin.isTTY = process.stdout.isTTY = true;
+      let selected = false;
+      process.stdout.write = text => {
+        if (!selected && text.includes('工作区') && text.includes('first')) {
+          selected = true;
+          setImmediate(() => process.stdin.emit('data', '\\x1b[B\\r'));
+        } else if (text.includes('无法重开')) setImmediate(() => process.stdin.emit('data', 'q'));
+        return true;
+      };
+    `;
+    writeFileSync(join(rex.dir, "panel.mjs"), panel);
+    await promisify(execFile)(process.execPath, ["--import", "./panel.mjs", DIST_CLI, "view", "--all"], {
+      env,
+      cwd: rex.dir,
+      timeout: 15000,
+    });
+    const block = store.get(job.id).block_id;
+    assert.ok(block, "Enter must reopen the saved conversation");
+    assert.equal(rex.read().blocks[block]?.window === parent.windowId, !enabled);
+    assert.equal(
+      rex
+        .calls()
+        .find((call) => call.args[0] === "focus")
+        ?.args.at(-1),
+      block,
+    );
+    untouched();
+  });
+}
 
 test("Pi: Enter reports the missing directory without claiming it tried to send a prompt", async (t) => {
   const w = await closed(t);

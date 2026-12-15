@@ -56,6 +56,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | pi-status | fix | A Pi turn stopped in the pane, or a dialog closed after the turn, no longer leaves the worker reported as working. |
 | pane-names | stance | A worker's pane and tab are named after its task and worker, not the job ID, which says nothing about the work. `--label` still wins, and the job record is unchanged. |
 | pi-reopen | stance | `send` and Enter in `view` reopen verified Pi conversations after pane closure. `view` remembers the launch session, CLI operations by job ID find panes across sessions, and `status` explains refusals. |
+| checkout-tabs | hook | `layout.checkoutTabs` groups workers by checkout within the selected session, protecting all main panes while nested workers share a tab. `--block` still identifies the parent; explicitly dedicated tabs and sessions stay separate. |
 | narrow-pane | fix | A prompt a narrow pane wraps mid-word is still recognised as typed. |
 
 ## Files upstream has that this fork changes
@@ -64,20 +65,20 @@ Some patches carry more than one kind, because the commit that made them did; th
 | --- | --- |
 | `.github/workflows/ci.yml` | contract |
 | `CONTRIBUTING.md` | contract, view |
-| `README.md` | identity, full-access, worker-profiles, contract, view, turn-cards, operations, reply-report, round-facts, pi-reopen |
-| `docs/how-it-works.md` | operations, reply-report, round-facts, pane-names, pi-reopen |
-| `docs/http-mcp.md` | contract |
-| `docs/live-verification.md` | pi-reopen |
+| `README.md` | identity, full-access, worker-profiles, contract, view, turn-cards, operations, reply-report, round-facts, pi-reopen, checkout-tabs |
+| `docs/how-it-works.md` | operations, reply-report, round-facts, pane-names, pi-reopen, checkout-tabs |
+| `docs/http-mcp.md` | contract, checkout-tabs |
+| `docs/live-verification.md` | pi-reopen, checkout-tabs |
 | `docs/protocols.md` | claude-write-guard, cli-answer, agy-acp |
 | `package-lock.json` | identity |
 | `package.json` | identity |
 | `extensions/pi-rex-status.ts` | cli-answer, reply-report, pi-reopen |
 | `scripts/check-guardrails.ts` | view |
-| `skills/rex-pack/SKILL.md` | full-access, worker-profiles, cli-answer, agy-acp, contract, operations, reply-report, round-facts, long-followups, pi-reopen |
+| `skills/rex-pack/SKILL.md` | full-access, worker-profiles, cli-answer, agy-acp, contract, operations, reply-report, round-facts, long-followups, pi-reopen, checkout-tabs |
 | `src/admin.ts` | worker-profiles |
 | `src/cli.ts` | identity, full-access, worker-profiles, agy-acp, view, operations, round-facts, pi-reopen |
-| `src/config.ts` | worker-profiles |
-| `src/doctor.ts` | pi-reopen |
+| `src/config.ts` | worker-profiles, checkout-tabs |
+| `src/doctor.ts` | pi-reopen, checkout-tabs |
 | `src/host/dispatch.ts` | reply-report |
 | `src/host/host.ts` | cli-answer, reply-report |
 | `src/host/reconcile.ts` | reply-report |
@@ -88,8 +89,8 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/host/steer.ts` | turn-cards |
 | `src/host/terminal.ts` | turn-cards |
 | `src/jobfiles.ts` | cli-answer, reply-report, round-facts, long-followups, pane-names |
-| `src/jobs.ts` | reply-report, round-facts, pi-reopen |
-| `src/lifecycle.ts` | cli-answer, operations, reply-report, round-facts, pi-reopen |
+| `src/jobs.ts` | reply-report, round-facts, pi-reopen, checkout-tabs |
+| `src/lifecycle.ts` | cli-answer, operations, reply-report, round-facts, pi-reopen, checkout-tabs |
 | `src/mcp/context.ts` | operations |
 | `src/mcp/stack-tool.ts` | operations |
 | `src/mcp/tools.ts` | full-access, worker-profiles, agy-acp, pi-reopen |
@@ -98,7 +99,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/protocol/common.ts` | full-access |
 | `src/protocol/host.ts` | turn-cards |
 | `src/protocol/session.ts` | turn-cards, reply-report |
-| `src/protocol/terminal.ts` | pi-reopen |
+| `src/protocol/terminal.ts` | pi-reopen, checkout-tabs |
 | `src/providers/acp.ts` | agy-acp |
 | `src/providers/claude-auth.ts` | round-facts |
 | `src/providers/claude-frames.ts` | reply-report |
@@ -110,19 +111,21 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/providers/registry.ts` | full-access, agy-acp |
 | `src/providers/tool-summary.ts` | turn-cards |
 | `src/prune.ts` | operations |
-| `src/rex.ts` | reply-report, pane-names, pi-reopen |
+| `src/rex.ts` | reply-report, pane-names, pi-reopen, checkout-tabs |
 | `src/stack/cleanup.ts` | operations |
 | `src/stack/ops.ts` | operations |
 | `src/stack/types.ts` | operations |
 | `src/store.ts` | operations |
+| `src/sys/rex-command.ts` | checkout-tabs |
 | `src/transport.ts` | round-facts, pi-reopen |
-| `src/transports/host-channel.ts` | turn-cards, reply-report, round-facts, pane-names |
-| `src/transports/host.ts` | turn-cards |
-| `src/transports/pane-driver.ts` | pi-status, narrow-pane |
-| `src/transports/pane.ts` | cli-answer, round-facts, long-followups, pane-names, pi-reopen |
+| `src/transports/host-channel.ts` | turn-cards, reply-report, round-facts, pane-names, checkout-tabs |
+| `src/transports/host-process.ts` | checkout-tabs |
+| `src/transports/host.ts` | turn-cards, checkout-tabs |
+| `src/transports/pane-driver.ts` | pi-status, narrow-pane, checkout-tabs |
+| `src/transports/pane.ts` | cli-answer, round-facts, long-followups, pane-names, pi-reopen, checkout-tabs |
 | `src/ui/format.ts` | turn-cards |
 | `src/workers.ts` | full-access, operations, reply-report, pi-reopen |
-| `src/worktrees.ts` | round-facts |
+| `src/worktrees.ts` | round-facts, checkout-tabs |
 | `src/wt-ops.ts` | operations |
 | `test/` | every patch above brings its tests |
 

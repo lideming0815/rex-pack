@@ -15,8 +15,17 @@ import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { canonicalPath, expandHome, inside } from "./sys/fs.ts";
-import { cleanGitEnv, runSupervised } from "./sys/process.ts";
+import { cleanGitEnv, gitRepoRoot, runSupervised } from "./sys/process.ts";
 import { UNSAFE_NAME_RE } from "./ui/format.ts";
+
+/** A removed nested worktree must not inherit its enclosing repository. */
+export function locateCheckout(workdir: string) {
+  const exists = existsSync(workdir);
+  const roots = exists ? gitRepoRoot(workdir) : null;
+  const root = roots?.checkout ?? workdir;
+  const state = roots ? "git" : exists ? "plain" : "missing";
+  return { root, main: roots?.main ?? root, name: basename(root), state } as const;
+}
 
 const PIPE_OUT: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe"];
 const SNAPSHOT_MS = 5_000;

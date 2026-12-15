@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
-import { cleanGitEnv, gitRepoRoot, runSupervised } from "../sys/process.ts";
+import { cleanGitEnv, runSupervised } from "../sys/process.ts";
+import { locateCheckout as locate } from "../worktrees.ts";
+
+export { locate };
 
 export interface Checkout {
   root: string;
@@ -25,14 +26,6 @@ export interface Delta {
 
 const TRUNK = "refs/remotes/origin/HEAD";
 const OUTPUT = { cap: 4 * 1024 * 1024, keep: "head" as const };
-
-/** Where `workdir` belongs, read from git's files without running git. */
-export function locate(workdir: string): Pick<Checkout, "root" | "main" | "name" | "state"> {
-  const roots = existsSync(workdir) ? gitRepoRoot(workdir) : null;
-  const root = roots?.checkout ?? workdir;
-  const state = roots ? "git" : existsSync(workdir) ? "plain" : "missing";
-  return { root, main: roots?.main ?? root, name: basename(root), state };
-}
 
 /** Parses `git status --porcelain=v2 --branch`; a detached HEAD has no branch. */
 export function parseStatus(stdout: string): Pick<Checkout, "branch" | "head" | "dirty"> {

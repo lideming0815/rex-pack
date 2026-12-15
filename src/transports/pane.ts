@@ -122,7 +122,8 @@ export class PaneTransport {
       const kind = worker.adapter.kind ? { kind: worker.adapter.kind } : {};
       const o = { dir: job.workdir, label: paneName(job), command: pane.command, args: pane.args, ...kind };
       const timeout = timeoutMs !== undefined ? { timeoutMs } : {};
-      started = await start(this.rex, { ...o, anchor, split, opened, trust, ...timeout, ...guard }, this.clock);
+      const tab = spec.checkout ? { checkout: spec.checkout } : {};
+      started = await start(this.rex, { ...o, anchor, split, ...tab, opened, trust, ...timeout, ...guard }, this.clock);
       const failure = !started.ok && report ? reportedFailure(report) : null;
       if (!started.ok && failure) started = { ...started, status: "error", detail: failure.message, failure };
     } finally {
