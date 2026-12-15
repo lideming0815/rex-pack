@@ -56,7 +56,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | pi-status | fix | A Pi turn stopped in the pane, or a dialog closed after the turn, no longer leaves the worker reported as working. |
 | pane-names | stance | A worker's pane and tab are named after its task and worker, not the job ID, which says nothing about the work. `--label` still wins, and the job record is unchanged. |
 | pi-reopen | stance | `send` and Enter in `view` reopen verified Pi conversations after pane closure. `view` remembers the launch session, CLI operations by job ID find panes across sessions, and `status` explains refusals. |
-| checkout-tabs | hook | `layout.checkoutTabs` groups workers by checkout in background tabs without splitting the parent. `--block` still identifies the parent; explicitly dedicated tabs and sessions stay separate. |
+| checkout-tabs | hook | `layout.checkoutTabs` groups workers by checkout within the selected session, protecting all main panes while nested workers share a tab. `--block` still identifies the parent; explicitly dedicated tabs and sessions stay separate. |
 | narrow-pane | fix | A prompt a narrow pane wraps mid-word is still recognised as typed. |
 
 ## Files upstream has that this fork changes
@@ -125,7 +125,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/transports/pane.ts` | cli-answer, round-facts, long-followups, pane-names, pi-reopen, checkout-tabs |
 | `src/ui/format.ts` | turn-cards |
 | `src/workers.ts` | full-access, operations, reply-report, pi-reopen |
-| `src/worktrees.ts` | round-facts |
+| `src/worktrees.ts` | round-facts, checkout-tabs |
 | `src/wt-ops.ts` | operations |
 | `test/` | every patch above brings its tests |
 

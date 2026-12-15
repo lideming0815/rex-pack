@@ -17,6 +17,11 @@ export type TerminalMethod = keyof typeof terminalArgs | "program_resume_records
 export const methodName = (method: TerminalMethod) =>
   method === "session.new_window" ? method : `com.superlogical.terminal.${method}`;
 
+export function shellLayout(o: { dir: string; command: string; args: string[]; label: string }) {
+  const options = { cwd: o.dir, command: [o.command, ...o.args] };
+  return { block: { flavor: "com.superlogical.terminal.shell", label: o.label, options } };
+}
+
 const windowFields = ["session_id", "window_label", "layout", "focus"] as const;
 const nullable = (type: "object" | "boolean") =>
   z.object({

@@ -71,6 +71,16 @@ export function loadConfig(path = configPath()): Config {
   return parsed.data;
 }
 
+/** Reopening uses the saved worker command, not today's worker settings. */
+export function loadLayout(path = configPath()): Pick<Config, "layout"> {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return z.object({ layout: Config.shape.layout }).parse(value);
+  } catch {
+    return {};
+  }
+}
+
 export function saveConfig(config: Config, path = configPath()): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileAtomic(path, `${JSON.stringify(Config.parse(config), null, 2)}\n`, 0o666);

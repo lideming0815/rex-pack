@@ -17,6 +17,7 @@ import {
   type Ctx,
   errorText,
   fieldsOf,
+  findAnchor,
   holdJob,
   isActive,
   iso,
@@ -37,7 +38,7 @@ import {
   unresolvedSend,
   writeOutcome,
 } from "../lifecycle.ts";
-import { findPlacement } from "../placement.ts";
+import { checkoutLayout } from "../placement.ts";
 import type { LogEvent, PendingRequest } from "../protocol/host.ts";
 import { type ResumeDecision, recentAutoResumeCount, reserveAutoResume } from "../resume.ts";
 import { paneState } from "../rex.ts";
@@ -469,13 +470,14 @@ export class HostTransport extends HostProcess {
     let opened: Job | null = null;
     let outcome: ResumeOutcome;
     try {
-      const place = await findPlacement(ctx, job, run, oldPane);
+      const place = await findAnchor(ctx, job, run, oldPane);
       if (place === null) return notResumed(job, "none", run.endedReason(run.ended() ?? "deadline"));
       const session = job.parent_identity?.startsWith("session:") ? { session: job.parent_identity } : {};
       const { deadline, timeoutMs, signal } = run.opts;
       const budget = deadline !== undefined ? { deadline } : timeoutMs !== undefined ? { timeoutMs } : {};
       outcome = await this.takeover(job, plan, {
         ...place,
+        ...checkoutLayout(ctx, job, run),
         ended: run.ended,
         ...session,
         ...budget,

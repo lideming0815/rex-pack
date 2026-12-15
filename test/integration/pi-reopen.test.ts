@@ -533,6 +533,45 @@ test("Pi: Enter can focus a restored tab in another session without inheriting t
   untouched();
 });
 
+for (const enabled of [false, true]) {
+  test(`checkout repair: Enter ignores invalid worker settings with checkout tabs ${enabled}`, async (t) => {
+    const { rex, env, parent, store, job, untouched } = await closed(t);
+    const layout = enabled ? { checkoutTabs: true } : {};
+    writeFileSync(env.REX_PACK_CONFIG!, JSON.stringify({ workers: { pi: { model: 42 } }, layout }));
+    rex.update((world) => {
+      world.force = [{ prefix: ["focus"], code: 0, stdout: "" }];
+    });
+    const panel = `
+      process.stdin.isTTY = process.stdout.isTTY = true;
+      let selected = false;
+      process.stdout.write = text => {
+        if (!selected && text.includes('工作区') && text.includes('first')) {
+          selected = true;
+          setImmediate(() => process.stdin.emit('data', '\\x1b[B\\r'));
+        } else if (text.includes('无法重开')) setImmediate(() => process.stdin.emit('data', 'q'));
+        return true;
+      };
+    `;
+    writeFileSync(join(rex.dir, "panel.mjs"), panel);
+    await promisify(execFile)(process.execPath, ["--import", "./panel.mjs", DIST_CLI, "view", "--all"], {
+      env,
+      cwd: rex.dir,
+      timeout: 15000,
+    });
+    const block = store.get(job.id).block_id;
+    assert.ok(block, "Enter must reopen the saved conversation");
+    assert.equal(rex.read().blocks[block]?.window === parent.windowId, !enabled);
+    assert.equal(
+      rex
+        .calls()
+        .find((call) => call.args[0] === "focus")
+        ?.args.at(-1),
+      block,
+    );
+    untouched();
+  });
+}
+
 test("Pi: Enter reports the missing directory without claiming it tried to send a prompt", async (t) => {
   const w = await closed(t);
   renameSync(w.job.workdir, `${w.job.workdir}.gone`);

@@ -195,7 +195,7 @@ rex-pack is a small CLI your agent calls. It doesn't run models or hold credenti
 heavy lifting, and rex-pack uses its tools to run the pack:
 
 - **`rex split`** opens each worker's pane beside yours by default.
-  Set `rex-pack config set layout.checkoutTabs true` to keep your pane full size and group workers in background tabs by Git checkout.
+  Run `rex-pack config set layout.checkoutTabs true` to keep your main pane full size and group workers in background tabs by Git checkout.
   Existing launch commands still work, including `--session` with `--block`.
   See [worker placement](docs/how-it-works.md#worker-placement) for reopening and explicit tabs.
 - **Rex's program status** lets every agent report what it's doing: working, done, blocked, or

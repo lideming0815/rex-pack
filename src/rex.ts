@@ -32,7 +32,7 @@ export interface OpenPane {
   command: string;
   args: string[];
   anchor: string; // the block to split next to
-  checkout?: { sid: string | null; parent: string | null; label: string };
+  checkout?: { label: string; anchor(sid: string): Promise<{ block: string; window: string } | null> };
   split?: "right" | "below";
   workerSession?: string | null; // recorded target on resume
   workerParent?: string | null;
@@ -202,8 +202,13 @@ export function cliRex(session: string, proc: RexProcessOptions = {}): Rex {
   let active: boolean | undefined;
   return {
     async open(o) {
-      const sid = o.checkout?.sid ?? o.workerSession;
-      if (sid) return workerPane({ ...proc, env: sanitizedRexEnv(proc.env) }, sid, o);
+      const clean = { ...proc, env: sanitizedRexEnv(proc.env) };
+      if (o.workerSession) return workerPane(clean, o.workerSession, o);
+      if (o.checkout) {
+        const home = await inspectBlock(o.anchor, clean);
+        if (home.status !== "open" || !home.sessionId) throw new PaneNotOpened(NEED_PARENT);
+        return workerPane(clean, home.sessionId, { ...o, workerParent: o.anchor });
+      }
       const split = ["split", "-b", o.anchor, "--split", o.split ?? "right", ...paneArgs(o)];
       return firstBlockId(await ok(split, undefined, with_()), "split");
     },
@@ -456,32 +461,31 @@ export async function workerPlacement(
 async function workerPane(proc: RunOptions, sid: string, o: OpenPane): Promise<string> {
   if (!SESSION_ID.test(sid)) throw new PaneNotOpened("Missing or invalid worker session ID");
   const tab = o.checkout;
-  const parent = tab ? tab.parent : o.workerParent;
-  const window = parent && (!tab || o.anchor) ? await verifiedWindow(sid, parent, proc, o.resume) : null;
-  let splitHere = tab ? !!o.anchor : !!window;
-  if (splitHere && (tab || o.anchor !== parent)) {
-    const target = await verifiedWindow(sid, o.anchor, proc, !!tab);
-    if (tab) splitHere = !!target && target !== window;
-    else if (target !== window) throw new PaneNotOpened("Worker anchor is outside the parent window");
-  }
-  if (splitHere) {
-    const split = ["split", "-s", sid, "-b", o.anchor, "--split", o.split ?? "right"];
+  const target = await tab?.anchor(sid);
+  const parent = o.workerParent;
+  if (tab && !target && !(await canOpenCheckoutTab(proc)))
+    throw new PaneNotOpened("Cannot verify background checkout tabs; run rex-pack doctor or unset layout.checkoutTabs");
+  const window = parent ? await verifiedWindow(sid, parent, proc, o.resume) : null;
+  const anchor = tab ? target?.block : window ? o.anchor : null;
+  if (anchor) {
+    if ((tab || anchor !== parent) && (await verifiedWindow(sid, anchor, proc)) !== (target?.window ?? window))
+      throw new PaneNotOpened(
+        tab ? "Worker changed windows before split" : "Worker anchor is outside the parent window",
+      );
+    const split = ["split", "-s", sid, "-b", anchor, "--split", tab ? "below" : (o.split ?? "right")];
     const args = [...split, "--autostart=false", ...paneArgs(o)];
     const block = firstBlockId(await ok(args, undefined, proc), "split");
-    if (!BLOCK_ID.test(block) || block === o.anchor || block === parent)
+    if (!BLOCK_ID.test(block) || block === anchor || block === parent)
       throw new Error("rex split returned an invalid block ID");
     return block;
   }
-  if (tab && !(await canOpenCheckoutTab(proc)))
-    throw new PaneNotOpened("Cannot verify background checkout tabs; run rex-pack doctor or unset layout.checkoutTabs");
-  if (tab && parent) await verifiedWindow(sid, parent, proc, o.resume);
   // A window name is positional. Keep a dash-prefixed job label out of Rex's option parser.
   const name = o.label.startsWith("-") ? `worker ${o.label}` : o.label;
   const windowArgs = ["window", "new", "-s", sid, ...PANE_FLAGS, "--autostart=false", "--cwd", o.dir];
   const r = tab
     ? await run(
         ["api", "call", "session.new_window", "--autostart=false", "-"],
-        JSON.stringify({ session_id: sid, window_label: tab.label, focus: false, layout: shellLayout(o) }),
+        JSON.stringify({ session_id: sid, window_label: tab.label, focus: false, layout: terminal.shellLayout(o) }),
         proc,
       )
     : await run([...windowArgs, name, "--", o.command, ...o.args], undefined, proc);
@@ -506,15 +510,10 @@ const targetOf = (c: SessionCtx): RexSessionInfo | null => c.opts.targetSession 
 
 type CreateReply = { session_id?: unknown; label?: unknown; initial_windows?: unknown };
 
-function shellLayout(o: OpenPane) {
-  const options = { cwd: o.dir, command: [o.command, ...o.args] };
-  return { block: { flavor: "com.superlogical.terminal.shell", label: o.label, options } };
-}
-
 async function createSession({ state, proc, opts }: SessionCtx, o: OpenPane) {
   const label = `rex-pack-${randomBytes(3).toString("hex")}`;
   const tab = o.checkout || opts.workerTab ? { window_label: o.checkout?.label ?? o.label } : {};
-  const payload = JSON.stringify({ label, initial_windows: [{ ...tab, layout: shellLayout(o) }] });
+  const payload = JSON.stringify({ label, initial_windows: [{ ...tab, layout: terminal.shellLayout(o) }] });
   const out = await ok(["api", "call", "session.create", "-"], payload, proc);
   const reply = parseReply(out, "session.create") as CreateReply | null;
   const windows = Array.isArray(reply?.initial_windows) ? (reply.initial_windows as { block_ids?: unknown }[]) : [];
@@ -532,6 +531,7 @@ async function createSession({ state, proc, opts }: SessionCtx, o: OpenPane) {
 async function openIn({ proc, probe }: SessionCtx, sid: string, o: OpenPane): Promise<string | null> {
   const info = await inspectSession(sid, probe);
   if (info.status === "gone") return null;
+  if (o.checkout) return workerPane(proc, sid, o);
   if (info.status === "open" && info.focusedBlockId) {
     const split = ["split", "-s", sid, "-b", info.focusedBlockId, "--split", o.split ?? "right", ...paneArgs(o)];
     const r = await run(split, undefined, proc);
@@ -546,15 +546,14 @@ async function openIn({ proc, probe }: SessionCtx, sid: string, o: OpenPane): Pr
 }
 
 async function place(c: SessionCtx, o: OpenPane): Promise<{ block: string; sid: string }> {
-  if (o.checkout?.sid === null) return createSession(c, o);
-  if (c.opts.workerTab || c.opts.workerParent || o.workerSession || o.checkout) {
-    const sid = o.checkout?.sid ?? o.workerSession ?? targetOf(c)?.sessionId;
+  if (c.opts.workerTab || c.opts.workerParent || o.workerSession) {
+    const sid = o.workerSession ?? targetOf(c)?.sessionId;
     if (sid) return { block: await workerPane(c.proc, sid, { workerParent: c.opts.workerParent ?? null, ...o }), sid };
   }
   const recorded = !c.opts.targetSession && o.session ? await inspectSession(o.session, c.probe) : null;
   const sid = recorded?.status === "open" ? recorded.sessionId : targetOf(c)?.sessionId;
   // Split next to a sibling pane, but only one in this call's session.
-  if (sid && o.anchor.startsWith("block:")) {
+  if (!o.checkout && sid && o.anchor.startsWith("block:")) {
     const anchor = await inspectBlock(o.anchor, c.probe);
     if (anchor.status === "open" && anchor.sessionId === sid) {
       const split = ["split", "-s", sid, "-b", o.anchor, "--split", o.split ?? "right", ...paneArgs(o)];

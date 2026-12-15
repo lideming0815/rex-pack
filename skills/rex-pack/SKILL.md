@@ -18,7 +18,8 @@ the client resets its timer on progress and allows enough total time. Each tool 
 `config`, `playbooks`, `usage`, `prune`, `wt`, `stack`, plus a read-only `help` tool that returns this guide for clients without MCP resource support), so the guidance below applies with flags as arguments.
 
 **Worker placement for all playbooks.** By default workers stack to the right of the main pane.
-With `layout.checkoutTabs` enabled, workers open in background tabs by checkout in the same session, including on reopen.
+With `layout.checkoutTabs` enabled, workers group by checkout in the selected session, including on reopen.
+Main panes keep their size; a worker dispatching to its own checkout shares its tab with the new worker.
 Use the same commands and verified parent in both modes.
 With a reliable parent, launch normally.
 With a shared backend such as Codex, never guess from focus, `rex whoami`, `REX_BLOCK` or `REX_SESSION`.

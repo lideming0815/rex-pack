@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { loadConfig } from "../config.ts";
+import { loadLayout } from "../config.ts";
 import { stateRoot } from "../lifecycle.ts";
 import { cliRex, inspectSession, sanitizedRexEnv } from "../rex.ts";
 import { Store } from "../store.ts";
@@ -73,7 +73,7 @@ const rexActions = (env: NodeJS.ProcessEnv, stateDir: string): Actions => ({
     const store = new Store(join(stateDir, "jobs.sqlite"));
     try {
       const parentBlock = store.get(id).parent_block;
-      return await openJobPane({ store, stateDir, parentBlock, rex: cliRex("", { env }), config: loadConfig() }, id);
+      return await openJobPane({ store, stateDir, parentBlock, rex: cliRex("", { env }), config: loadLayout() }, id);
     } finally {
       store.close();
     }

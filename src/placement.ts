@@ -1,78 +1,56 @@
-import { basename } from "node:path";
-import { type Ctx, findAnchor, type LaunchSpec, type ResumeRun } from "./lifecycle.ts";
+import type { Ctx, LaunchSpec, ResumeRun } from "./lifecycle.ts";
+import { PaneNotOpened } from "./rex.ts";
 import type { Job } from "./store.ts";
-import { gitRepoRoot } from "./sys/process.ts";
 import { singleLine, truncateWidth } from "./ui/format.ts";
+import { locateCheckout } from "./worktrees.ts";
 
 export type Placement = Pick<LaunchSpec, "anchor" | "split" | "checkout">;
 
 const dedicated = (job: Job) => job.worker_session && !job.worker_parent;
-export const groupsByCheckout = (ctx: Ctx, job: Job) => ctx.config.layout?.checkoutTabs && !dedicated(job);
+const parentOf = (job: Job) => job.worker_parent ?? job.parent_block;
 
-const root = (dir: string) => gitRepoRoot(dir)?.checkout ?? dir;
-type Target = { sid: string | null; parent?: string; window?: string };
-
-/** Called under the layout lock. Match live worker IDs, never a user-editable tab name. */
-export async function checkoutPlacement(
-  ctx: Ctx,
-  job: Job,
-  { sid, parent, window }: Target,
-  signal?: AbortSignal,
-): Promise<Placement> {
-  const checkout = root(job.workdir);
-  const label = truncateWidth(singleLine(basename(checkout)), 80) || "Workers";
-  const tab = { sid, parent: parent ?? null, label };
-  const fresh = { anchor: "", split: "right", checkout: tab } as const;
-  if (!sid) return fresh;
-  const opts = signal ? { signal } : {};
-  const blocks = await ctx.rex.sessionBlocks?.(sid, opts);
-  if (!blocks) throw new Error("Cannot verify Rex worker panes");
-  const live = ctx.store
-    .list()
-    .filter((row) => row.block_id && blocks.has(row.block_id) && !dedicated(row) && root(row.workdir) === checkout);
-  // Replacement hosts stay with their old pane, even if the user moved it.
-  live.sort(
-    (a, b) =>
-      Number(b.id === job.id) - Number(a.id === job.id) ||
-      (b.opened_at ?? b.created_at).localeCompare(a.opened_at ?? a.created_at),
-  );
-  for (const row of live) {
-    signal?.throwIfAborted();
-    const anchor = row.block_id!;
-    if (anchor === parent) continue;
-    const pane = await ctx.rex.inspect?.(anchor, opts);
-    if (!pane || pane.status === "unknown") throw new Error("Cannot verify Rex worker window");
-    if (pane.status === "open" && pane.sessionId === sid && pane.windowId && pane.windowId !== window)
-      return { anchor, split: "below", checkout: tab };
-  }
-  return fresh;
+/** Rex chooses the session first. Only then look for a worker tab, still under the layout lock. */
+export function checkoutLayout(ctx: Ctx, job: Job, run?: ResumeRun): Pick<Placement, "checkout"> {
+  if (!ctx.config.layout?.checkoutTabs || dedicated(job)) return {};
+  const { root, name } = locateCheckout(job.workdir);
+  const label = truncateWidth(singleLine(name), 80) || "Workers";
+  const anchor = async (sid: string) => {
+    const read = (signal?: AbortSignal) => checkoutAnchor(ctx, job, root, sid, signal);
+    if (!run) return read();
+    const target = await run.within(read);
+    if (run.ended()) throw new PaneNotOpened(run.endedReason());
+    return target;
+  };
+  return { checkout: { label, anchor } };
 }
 
-export async function findPlacement(ctx: Ctx, job: Job, run?: ResumeRun, oldPane?: string): Promise<Placement | null> {
-  const parent = job.worker_parent ?? job.parent_block;
-  if (!groupsByCheckout(ctx, job)) return findAnchor(ctx, job, run, oldPane);
-  const place = async (signal?: AbortSignal) => {
-    const recorded = run && job.parent_identity?.startsWith("session:") ? job.parent_identity : null;
-    if (parent.startsWith("mcp:")) {
-      const sid = recorded ?? ctx.rex.sessionId?.();
-      const session = sid ? await ctx.rex.inspectSession?.(sid) : null;
-      if (sid && (!session || session.status === "unknown")) throw new Error("Cannot verify the Rex session");
-      return checkoutPlacement(ctx, job, { sid: session?.status === "open" ? session.sessionId : null }, signal);
-    }
-    const home = await ctx.rex.inspect?.(parent, signal ? { signal } : {});
-    if (
-      home?.status === "open" &&
-      home.sessionId &&
-      home.windowId &&
-      (!job.worker_session || home.sessionId === job.worker_session)
-    )
-      return checkoutPlacement(ctx, job, { sid: home.sessionId, parent, window: home.windowId }, signal);
-    if (run && home?.status === "gone") {
-      const old = oldPane ? await ctx.rex.inspect?.(oldPane, signal ? { signal } : {}) : null;
-      const sid = job.worker_session ?? (old?.status === "open" ? old.sessionId : null) ?? recorded;
-      if (sid) return checkoutPlacement(ctx, job, { sid }, signal);
-    }
-    throw new Error("Cannot verify the parent pane in the Rex session");
+async function checkoutAnchor(ctx: Ctx, job: Job, root: string, sid: string, signal?: AbortSignal) {
+  const opts = signal ? { signal } : undefined;
+  const blocks = await ctx.rex.sessionBlocks?.(sid, opts).catch(() => null);
+  if (!blocks) throw new PaneNotOpened("Cannot verify Rex worker panes");
+  const rows = ctx.store.list();
+  const workers = rows.filter((row) => row.block_id && blocks.has(row.block_id));
+  const mains = new Set([ctx.parentBlock, ...rows.map(parentOf)].filter((block) => blocks.has(block)));
+  for (const worker of workers) mains.delete(worker.block_id!);
+  const windowOf = async (block: string) => {
+    const pane = await ctx.rex.inspect?.(block, opts);
+    if (pane?.status === "gone") return null;
+    if (pane?.status !== "open" || !pane.windowId || !pane.sessionId)
+      throw new PaneNotOpened("Cannot verify Rex worker window");
+    return pane.sessionId === sid ? pane.windowId : null;
   };
-  return run ? run.within(place) : place();
+  const protectedWindows = new Set(await Promise.all([...mains].map(windowOf)));
+  const peers = workers.filter((row) => !dedicated(row) && locateCheckout(row.workdir).root === root);
+  const parent = parentOf(job);
+  const windows = await Promise.all(peers.map(async (row) => ({ row, window: await windowOf(row.block_id!) })));
+  const eligible = windows.filter(({ window }) => window && !protectedWindows.has(window));
+  eligible.sort((a, b) => (b.row.opened_at ?? b.row.created_at).localeCompare(a.row.opened_at ?? a.row.created_at));
+  // Preserve a replacement's location; nested launches prefer a sibling over splitting their own pane.
+  const self = eligible.find(({ row }) => row.block_id === parent);
+  const target =
+    eligible.find(({ row }) => row.id === job.id) ??
+    eligible.find((peer) => peer !== self && peer.window === self?.window) ??
+    self ??
+    eligible[0];
+  return target ? { block: target.row.block_id!, window: target.window! } : null;
 }

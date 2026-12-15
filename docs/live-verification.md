@@ -27,6 +27,9 @@ The parent kept its full `[0,0,1,1]` layout rectangle, active tab and focus.
 After `result`, `send` recreated the single-worker tab by name and rejoined the other tab when a peer remained.
 In another session two simultaneous first launches into one checkout created one tab and `view --all` found both jobs.
 Enter on a closed Pi job in the interactive panel recreated and focused the checkout tab with the original pane label.
+A worker dispatching into its own checkout split its sibling when present, otherwise itself, without adding a tab or changing the main pane.
+Two main tabs with older workers kept their rectangles and focus while new workers shared a third tab with an extra shell.
+After removal of a nested worktree, its open pane stayed separate from a new worker in the enclosing checkout.
 With `layout.checkoutTabs` false, a comparison against the pre-feature build matched all pane rectangles, labels and focus before launch, after three launches and after reopening.
 The check restricted Pi discovery to the test session.
 Preview, mixed revisions, remote transports and live structured workers were not exercised for this feature.
