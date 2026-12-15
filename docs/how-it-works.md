@@ -97,7 +97,12 @@ select pane mode. Folder trust alone never approves project hooks.
 Enter only focuses the conversation; `send` starts a new round with the same job ID.
 Neither retries an interrupted turn or overrides an explicit `cancel` or `cleanup JOB`.
 
-The job keeps the resolved command and argument boundaries in `launch.json` instead of resolving today's worker profile.
+Reopening first uses the original parent window, or a new tab in the recorded Rex session if only the parent closed.
+If that session is gone, `send` uses the verified caller's window and Enter uses the panel's own window.
+Without a verifiable caller, rex-pack opens a separate Rex session rather than guessing from focus or an inherited `REX_BLOCK`.
+Older ordinary jobs without a recorded session use the same fallback when the parent disappears.
+
+The job keeps the resolved command, argument boundaries and ordinary launch session in `launch.json` instead of resolving today's worker profile.
 Older `launch.log` files work only for recognizable built-in Pi launches whose arguments can be reconstructed without guessing.
 Startup messages, unknown options and jobs without a recorded Pi ID cannot be reopened safely.
 Pi's session file must still match the original directory and ID and contain conversation history.
@@ -108,9 +113,11 @@ Before any prompt, the bundled extension confirms the block, file, session ID, l
 Rex resume records identify an open Pi conversation by ID or file, even when Pi started in another directory.
 Without a usable record, another Pi in the working directory blocks reopening; close it before retrying.
 A manually started Pi outside Rex that opened the file from a different directory may be invisible, so close it first.
+If Rex explicitly rejects a missing target, check the location and retry.
 An unconfirmed pane creation leaves a `reopening` file in the job directory to prevent another open.
 Inspect Rex, close any pane left by the attempt and only then remove that file.
 If submission itself was uncertain, inspect the conversation rather than resending the prompt.
+Overlapping sends that found the pane closed cannot both start a follow-up; sends to an open pane retain the usual busy-worker check.
 
 ## Durability and recovery
 

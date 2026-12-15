@@ -21,9 +21,12 @@ If a write might have reached the pane, rex-pack stops to avoid a duplicate prom
 ### Pi reopen check
 
 On 2026-12-15 UTC on macOS arm64, Rex CLI and Server 1.0.1 (API 31 on both), Node 26.3.1 and Pi 1.10.0 passed a targeted local-model pane check using scrollback and type, echo, Enter.
-After `result` closed the pane, `send` recovered the original passphrase, Enter in `view` reopened and focused the same conversation without submitting, and two concurrent sends delivered one prompt.
+After `result` closed the pane, `send` recovered the original passphrase, Enter in `view` reopened and focused the same conversation without submitting, and two concurrent sends to a closed pane delivered one prompt.
+After killing the launch session, explicitly placed and ordinary jobs recovered their passphrases in the new caller's window.
+With only the parent closed, an ordinary job launched without `REX_SESSION` reopened in a new tab of the original session.
+Enter from another session focused the restored pane without changing the conversation file, and an explicitly placed job with no caller reopened in a dedicated session.
 A second Pi in the same directory was identified by `program_resume_records` and blocked the reopen.
-The test limited Rex block discovery to the isolated session and simulated an unreachable Rex CLI without stopping the server.
+The test limited Rex block discovery to isolated sessions and simulated an unreachable Rex CLI without stopping the server.
 Preview, mixed versions and remote transports were not exercised for this feature.
 
 ### Tested combinations

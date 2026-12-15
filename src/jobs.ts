@@ -280,6 +280,7 @@ async function settleUnsentLaunch(ctx: Ctx, t: Transport, job: Job): Promise<Job
 /** Send a follow-up prompt to a finished worker, or add it to a running structured turn. */
 export async function followUp(ctx: Ctx, id: string, text: string, onRound?: OnRound): Promise<SentJob> {
   const before = ctx.store.get(id);
+  const reopening = canReopen(before) && (!before.block_id || (await paneState(ctx.rex, before.block_id)) === "gone");
   const release = await jobLock(ctx, before.id);
   try {
     const t = transportFor(before, ctx);
@@ -290,10 +291,7 @@ export async function followUp(ctx: Ctx, id: string, text: string, onRound?: OnR
       throw new Error(`job ${id} is still launching; its brief has not been sent yet`);
     }
     if (t.takeovers && job.pending_command_id !== null) throw new Error(unresolved(job));
-    if (
-      canReopen(job) &&
-      (before.command_id !== job.command_id || before.pending_command_id !== job.pending_command_id)
-    ) {
+    if (reopening && (before.command_id !== job.command_id || before.pending_command_id !== job.pending_command_id)) {
       throw new Error(`job ${id}: another send is ahead of this one; check its result; prompt was not sent`);
     }
     job = await ensurePane(ctx, job, t.closedPane);

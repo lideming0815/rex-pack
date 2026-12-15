@@ -11,7 +11,7 @@ import {
   stopRequested,
   withDispatchLock,
 } from "../lifecycle.ts";
-import { paneState, safeReplyText } from "../rex.ts";
+import { PaneNotOpened, paneState, safeReplyText } from "../rex.ts";
 import type { Job } from "../store.ts";
 import { adapters } from "../workers.ts";
 import { closePane, realClock } from "./pane-driver.ts";
@@ -23,6 +23,37 @@ const uncertain = (job: Job) =>
 const stopped = (ctx: Ctx, job: Job) => job.status === "cancelled" || stopRequested(ctx, job);
 const adapter = (job: Job) => adapters[job.provider]?.reopen;
 export const canReopen = (job: Job) => !!adapter(job);
+
+// A recorded worker tab has no parent. Never treat the launching pane as that tab's home.
+async function placement(ctx: Ctx, job: Job, rexSession: string | null) {
+  const { rex } = ctx;
+  const parent = job.worker_session ? job.worker_parent : job.parent_block;
+  const sid =
+    job.worker_session ?? rexSession ?? (job.parent_identity?.startsWith("session:") ? job.parent_identity : null);
+  if (parent?.startsWith("block:")) {
+    const home = await rex.inspect?.(parent);
+    if (!home || home.status === "unknown") throw new Error(unreachable);
+    if (home.status === "open") {
+      if (!home.sessionId || !home.windowId || (job.worker_session && home.sessionId !== sid))
+        throw new Error("cannot verify the original Rex window; check the parent pane before retrying");
+      const anchor = (await findAnchor({ ...ctx, parentBlock: parent }, job))!;
+      return { rex, pane: { ...anchor, workerSession: home.sessionId, workerParent: parent } };
+    }
+  }
+  if (sid) {
+    const session = await rex.inspectSession?.(sid);
+    if (session?.status === "open" && session.sessionId === sid)
+      return { rex, pane: { anchor: "", workerSession: sid, workerParent: null } };
+    if (session?.status !== "gone") throw new Error(`cannot verify Rex session ${sid}; check Rex before retrying`);
+  }
+  const caller = rex.callerPane?.();
+  const here = caller && (await rex.inspect?.(caller));
+  if (here && here.status === "open" && here.sessionId && here.windowId)
+    return { rex, pane: { anchor: here.blockId, workerSession: here.sessionId, workerParent: here.blockId } };
+  const fresh = rex.freshSession?.();
+  if (!fresh) throw new Error("cannot verify a Rex pane; retry from inside Rex");
+  return { rex: fresh, pane: { anchor: "" } };
+}
 
 async function prepare(ctx: Ctx, job: Job, offline = false) {
   if (stopped(ctx, job)) throw new Error("this job was stopped; launch a new job");
@@ -43,7 +74,8 @@ async function prepare(ctx: Ctx, job: Job, offline = false) {
     if (state === "unknown") throw new Error(unreachable);
     if (state === "open") throw new Error(`session is open elsewhere in ${other.block_id}; close it before retrying`);
   }
-  return adapter(job)!.prepare(job, job.native_session_id);
+  const worker = await adapter(job)!.prepare(job, job.native_session_id);
+  return { ...worker, ...(await placement(ctx, job, worker.rexSession)) };
 }
 
 export async function reopenStatus(ctx: Ctx, job: Job, offline: boolean) {
@@ -80,15 +112,11 @@ async function reopen(ctx: Ctx, job: Job) {
   const release = await layoutLock(ctx);
   let block: string | undefined;
   try {
-    const { command, args, ready } = await prepare(ctx, job);
-    const place = (await findAnchor(ctx, job))!;
-    const session = job.parent_identity?.startsWith("session:") ? { session: job.parent_identity } : {};
-    const target = { workerSession: job.worker_session, workerParent: job.worker_parent, resume: true, ...session };
-    const pane = { dir: job.workdir, label: paneName(job), command, args, ...place, ...target };
+    const { command, args, ready, rex, pane } = await prepare(ctx, job);
     if (stopped(ctx, job)) throw new Error("job was stopped; launch a new job");
     writeFileSync(opening(job), iso(ctx), { flag: "wx", mode: 0o600 });
     try {
-      const opened = await ctx.rex.open(pane);
+      const opened = await rex.open({ dir: job.workdir, label: paneName(job), command, args, ...pane, resume: true });
       if (
         !opened.startsWith("block:") ||
         opened === pane.anchor ||
@@ -101,6 +129,10 @@ async function reopen(ctx: Ctx, job: Job) {
       }
       block = opened;
     } catch (error) {
+      if (error instanceof PaneNotOpened) {
+        rmSync(opening(job), { force: true });
+        throw new Error(`${safeReplyText(error)}; check the Rex target and retry`);
+      }
       throw new Error(`${safeReplyText(error)}; ${uncertain(job)}`);
     }
     await waitReady(ctx, job, block, ready);
@@ -128,11 +160,11 @@ async function reopen(ctx: Ctx, job: Job) {
 }
 
 /** Called with the job lock held, including the lookup so a second caller sees the first one's new pane. */
-export async function ensurePane(ctx: Ctx, job: Job, closedPane: string) {
+export async function ensurePane(ctx: Ctx, job: Job, closedPane?: string) {
   const state = job.block_id ? await paneState(ctx.rex, job.block_id) : "gone";
   if (state === "open") return job;
   if (!canReopen(job)) {
-    if (state === "gone") throw new Error(`job ${job.id} ${closedPane}`);
+    if (state === "gone") throw new Error(`job ${job.id} ${closedPane ?? "has a closed worker pane"}`);
     throw new Error(
       `job ${job.id}: Rex is unreachable, so its worker pane could not be checked; try again once Rex is back`,
     );
@@ -141,14 +173,14 @@ export async function ensurePane(ctx: Ctx, job: Job, closedPane: string) {
     if (state === "unknown") throw new Error(unreachable);
     return await reopen(ctx, job);
   } catch (error) {
-    throw new Error(`job ${job.id}: ${errorText(error)}; prompt was not sent`);
+    throw new Error(`job ${job.id}: ${errorText(error)}${closedPane === undefined ? "" : "; prompt was not sent"}`);
   }
 }
 
 export async function openJobPane(ctx: Ctx, id: string) {
   const release = await jobLock(ctx, id);
   try {
-    const job = await ensurePane(ctx, ctx.store.get(id), "has a closed worker pane");
+    const job = await ensurePane(ctx, ctx.store.get(id));
     return job.block_id!;
   } finally {
     release();

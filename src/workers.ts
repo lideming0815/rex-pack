@@ -35,8 +35,16 @@ interface Adapter {
   /** Flags that start the CLI on a session ID rex-pack chose, so the job records which session it is. */
   sessionArgs?: (id: string) => string[];
   reopen?: {
-    save(job: Job, command: string, args: string[]): void;
-    prepare(job: Job, id: string): Promise<{ command: string; args: string[]; ready(block: string): boolean }>;
+    save(job: Job, command: string, args: string[], rexSession: string | null): void;
+    prepare(
+      job: Job,
+      id: string,
+    ): Promise<{
+      command: string;
+      args: string[];
+      rexSession: string | null;
+      ready(block: string): boolean;
+    }>;
   };
   /** Whether wait may approve the worker's own writes inside the job folder. */
   approveWritesInJobDir: boolean;

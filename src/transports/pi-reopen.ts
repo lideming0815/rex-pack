@@ -11,7 +11,13 @@ import { resolveCommand } from "../sys/process.ts";
 
 export const PI_REX_STATUS = fileURLToPath(new URL("../../extensions/pi-rex-status.ts", import.meta.url));
 const tools = z.array(z.string()).optional();
-const launch = z.object({ command: z.string(), args: z.array(z.string()), file: z.string().optional(), tools });
+const launch = z.object({
+  command: z.string(),
+  args: z.array(z.string()),
+  file: z.string().optional(),
+  rexSession: z.string().nullish(),
+  tools,
+});
 const proof = z.object({
   block: z.string(),
   id: z.string(),
@@ -30,10 +36,10 @@ const read = (job: Job, file: string): unknown => {
   }
 };
 
-export function savePiLaunch(job: Job, command: string, args: string[]) {
+export function savePiLaunch(job: Job, command: string, args: string[], rexSession: string | null) {
   const current = proof.safeParse(read(job, "pi-session.json")).data;
   const origin = current?.id === job.native_session_id ? { file: current.file, tools: current.tools } : {};
-  writeFileSync(join(job.job_dir, "launch.json"), JSON.stringify({ command, args, ...origin }), {
+  writeFileSync(join(job.job_dir, "launch.json"), JSON.stringify({ command, args, rexSession, ...origin }), {
     mode: 0o600,
     flag: "wx",
   });
@@ -181,5 +187,5 @@ export async function preparePi(job: Job, id: string) {
       throw new Error("Pi tools changed; restore the original permissions");
     return true;
   };
-  return { command, args, ready };
+  return { command, args, ready, rexSession: spec.rexSession ?? null };
 }

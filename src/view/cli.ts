@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { stateRoot } from "../lifecycle.ts";
-import { cliRex, inspectSession } from "../rex.ts";
+import { cliRex, inspectSession, sanitizedRexEnv } from "../rex.ts";
 import { Store } from "../store.ts";
 import { findActor } from "../sys/actor.ts";
 import { run as rex } from "../sys/rex-command.ts";
@@ -79,7 +79,10 @@ const rexActions = (env: NodeJS.ProcessEnv, stateDir: string): Actions => ({
       store.close();
     }
   },
-  focus: async (block) => (await rex(["focus", "--", block], undefined, { env, timeoutMs: 5_000 })).code === 0,
+  focus: async (block, acrossSessions) => {
+    const opts = { env: acrossSessions ? sanitizedRexEnv(env) : env, timeoutMs: 5_000 };
+    return (await rex(["focus", "--", block], undefined, opts)).code === 0;
+  },
   open: (target) => openTarget(target, env),
 });
 

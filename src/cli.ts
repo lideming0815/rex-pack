@@ -17,6 +17,7 @@ import { DEFAULT_PRUNE_AGE } from "./prune.ts";
 import { cliRex, inspectBlock, sessionRex, workerPlacement } from "./rex.ts";
 import { runStack } from "./stack/cli.ts";
 import { Store } from "./store.ts";
+import { canReopen } from "./transport.ts";
 import { detectRenderOptions, red } from "./ui/format.ts";
 import { type HelpDoc, renderHelp } from "./ui/help.ts";
 import { runUpdate, type UpdateCliDeps } from "./update/cli.ts";
@@ -210,7 +211,9 @@ function ctx(ids?: string[]): ops.Ctx {
     };
   }
   if (!parentBlock) throw new Error("REX_BLOCK is not set: use job IDs from --session or --new-session");
-  return { ...base, rex: cliRex(parentBlock), parentBlock };
+  // A reopened conversation may live outside the caller's Rex session, even for an ordinary launch.
+  const crossSession = ids?.length && ids.every((id) => canReopen(base.store.get(id)));
+  return { ...base, rex: cliRex(crossSession ? "" : parentBlock), parentBlock };
 }
 
 async function launchCtx(io: Io, v: Parsed<typeof LAUNCH>["values"]): Promise<ops.Ctx> {

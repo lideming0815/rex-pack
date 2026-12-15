@@ -135,7 +135,11 @@ export class PaneTransport {
     }
     const log = `${worker.command} ${args.join(" ")}\nin ${job.workdir}\n${JSON.stringify(started)}\n`;
     writeFileSync(join(job.job_dir, "launch.log"), log);
-    if (started.ok && job.native_session_id) worker.adapter.reopen?.save(job, executable, args);
+    if (started.ok && job.native_session_id && worker.adapter.reopen) {
+      // Rex may supply only REX_BLOCK; the parent identity need not be a Rex session.
+      const home = !job.worker_session && !this.rex.workerTab && (await this.rex.inspect?.(started.block));
+      worker.adapter.reopen.save(job, executable, args, home && home.status === "open" ? home.sessionId : null);
+    }
     const detail = [started.ok ? "" : started.detail, worker.launchDetail].filter(Boolean).join("; ");
     const shown = diagnostic === undefined ? undefined : [diagnostic, worker.launchDetail].filter(Boolean).join("; ");
     return detail ? { ...started, detail, ...(shown !== undefined ? { diagnostic: shown } : {}) } : started;

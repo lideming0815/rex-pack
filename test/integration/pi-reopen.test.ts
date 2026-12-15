@@ -5,7 +5,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { promisify } from "node:util";
+import { followUp } from "../../src/jobs.ts";
+import { cliRex } from "../../src/rex.ts";
 import { Job, Store } from "../../src/store.ts";
+import { openJobPane } from "../../src/transport.ts";
 import { pressKey, startUi } from "../../src/view/app.ts";
 import type { Group } from "../../src/view/model.ts";
 import { resolveWorker } from "../../src/workers.ts";
@@ -324,4 +327,207 @@ test("Enter targets the Pi job even with a stale block; other closed panes are u
   store.update(job.id, { block_id: null, provider: "agy" });
   assert.match(enter().ui.toast!, /窗格已经关闭/);
   await assert.rejects(send(), /has a closed worker pane/);
+});
+
+async function moved(t: TestContext, explicit: boolean, gone: boolean, trusted = true) {
+  const w = await closed(t);
+  const { rex, job, parent, store, env, script } = w;
+  const caller = rex.addSession("today");
+  env.REX_BLOCK = caller.blockId;
+  env.REX_SESSION = caller.sessionId;
+  // Model the caller's ancestry independently of the terminal running this suite.
+  script("ps", trusted ? `echo "$(/bin/ps -o ppid= -p "$PPID") 1 rex"` : "exit 0");
+  if (explicit)
+    store.update(job.id, { parent_block: "cli:old", worker_session: parent.sessionId, worker_parent: parent.blockId });
+  else store.update(job.id, { parent_identity: parent.sessionId });
+  rex.update((world) => {
+    world.blocks[parent.blockId]!.closed = true;
+    if (gone) delete world.sessions[parent.sessionId];
+  });
+  return { ...w, caller };
+}
+
+for (const explicit of [true, false]) {
+  const kind = explicit ? "explicit" : "ordinary";
+  test(`${kind} Pi: a missing parent leaves the worker in a new tab of the original session`, async (t) => {
+    const { send, rex, parent } = await moved(t, explicit, false);
+    const block = JSON.parse(await send("same session")).block_id;
+    assert.equal(rex.read().blocks[block]?.session, parent.sessionId);
+    assert.notEqual(rex.read().blocks[block]?.window, parent.windowId);
+  });
+
+  test(`${kind} Pi: a vanished session falls back to the verified caller`, async (t) => {
+    const { send, rex, caller, status, job } = await moved(t, explicit, true);
+    assert.equal((await status()).reopen.available, true);
+    const block = JSON.parse(await send("next day")).block_id;
+    assert.equal(rex.read().blocks[block]?.window, caller.windowId);
+    assert.equal(existsSync(join(job.job_dir, "reopening")), false);
+  });
+
+  test(`${kind} Pi: after a server restart an inherited block alone cannot select a stranger's window`, async (t) => {
+    const { send, rex, caller, env, parent, store, job } = await moved(t, explicit, true, false);
+    store.update(job.id, { block_id: "block:long-gone" });
+    const fresh = JSON.parse(await send("new home")).block_id;
+    const sid = rex.read().blocks[fresh]?.session;
+    assert.ok(sid && sid !== caller.sessionId && sid !== parent.sessionId);
+    assert.equal(rex.calls().filter((c) => c.args[2] === "session.create").length, 1);
+    assert.equal(env.REX_BLOCK, caller.blockId);
+  });
+}
+
+test("ordinary Pi: a worker reopened outside the caller session is reachable for send, wait and result", async (t) => {
+  const { send, cli, job, script, rex } = await moved(t, false, false);
+  // Stable Rex scopes even a full block ID to the caller's session unless both variables are removed.
+  renameSync(rex.rexBin, `${rex.rexBin}.original`);
+  script(
+    "rex",
+    `if [ -n "$REX_BLOCK$REX_SESSION" ] && [ "$1" = block ]; then exit 3; fi
+exec "${rex.rexBin}.original" "$@"`,
+  );
+  await send("cross-session");
+  await cli("wait", job.id, "--timeout", "5s");
+  assert.match(await cli("result", job.id), /again: cross-session/);
+});
+
+test("ordinary Pi: keep the launch session even when Rex only supplied REX_BLOCK", async (t) => {
+  const { cli, rex, env, parent, job, store } = await closed(t);
+  delete env.REX_SESSION;
+  delete env.REX_PACK_PARENT_ID;
+  const pi = { args: ["--session-dir", join(rex.dir, "history")], model: "test/a", effort: "high" };
+  writeFileSync(env.REX_PACK_CONFIG!, JSON.stringify({ workers: { pi } }));
+  const { id } = JSON.parse(await cli("launch", "-w", "pi", "-d", job.workdir, "-t", "remember"));
+  await cli("wait", id, "--timeout", "10s");
+  assert.match(await cli("result", id), /first/);
+  assert.equal(store.get(id).block_id, null);
+  rex.update((world) => {
+    world.blocks[parent.blockId]!.closed = true;
+  });
+  env.REX_BLOCK = rex.addSession("today").blockId;
+  const block = JSON.parse(await cli("send", id, "same session")).block_id;
+  assert.equal(rex.read().blocks[block]?.session, parent.sessionId);
+  assert.notEqual(rex.read().blocks[block]?.window, parent.windowId);
+});
+
+test("ordinary Pi: prefer a still-open original parent over the current caller", async (t) => {
+  const { send, rex, parent } = await moved(t, false, false);
+  rex.update((world) => {
+    world.blocks[parent.blockId]!.closed = false;
+  });
+  const block = JSON.parse(await send("original")).block_id;
+  assert.equal(rex.read().blocks[block]?.window, parent.windowId);
+});
+
+test("Pi: a lost tab-only session with no caller creates a session without guessing a pane", async (t) => {
+  const { send, store, job, rex, env, caller } = await moved(t, true, true);
+  store.update(job.id, { worker_parent: null });
+  delete env.REX_BLOCK;
+  delete env.REX_SESSION;
+  const block = JSON.parse(await send("dedicated")).block_id;
+  assert.notEqual(rex.read().blocks[block]?.session, caller.sessionId);
+  assert.ok(rex.calls().some((c) => c.args[2] === "session.create"));
+});
+
+test("Pi: an unknown session lookup blocks both status and send without fencing the job", async (t) => {
+  const { rex, send, status, job, untouched } = await moved(t, true, false);
+  rex.update((world) => {
+    world.force = [{ prefix: ["session", "inspect"], code: 1, stdout: "" }];
+  });
+  assert.equal((await status()).reopen.available, false);
+  await assert.rejects(send(), /Rex.*not sent/);
+  assert.equal(existsSync(join(job.job_dir, "reopening")), false);
+  untouched();
+});
+
+for (const target of ["split", "window"]) {
+  test(`Pi: a ${target} target lost during the write leaves no fence and permits retry`, async (t) => {
+    const { send, status, rex, job, untouched } = target === "split" ? await closed(t) : await moved(t, true, false);
+    rex.update((world) => {
+      world.force = [{ prefix: [target], code: 3, stdout: "", stderr: "target not found" }];
+    });
+    await assert.rejects(send(), /not sent/);
+    untouched();
+    assert.equal(existsSync(join(job.job_dir, "reopening")), false);
+    rex.update((world) => {
+      world.force = [];
+    });
+    assert.equal((await status()).reopen.available, true);
+    assert.ok(JSON.parse(await send("retry")).block_id);
+  });
+}
+
+function paneContext(w: Awaited<ReturnType<typeof closed>>) {
+  return {
+    store: w.store,
+    stateDir: w.env.REX_PACK_STATE_DIR!,
+    parentBlock: w.store.get(w.job.id).parent_block,
+    rex: cliRex("", { env: w.env }),
+    config: {},
+  };
+}
+
+test("Pi: Enter after the old session disappears uses the panel's own pane and never sends", async (t) => {
+  const w = await moved(t, true, true);
+  const path = process.env.PATH;
+  process.env.PATH = w.env.PATH;
+  try {
+    const block = await openJobPane(paneContext(w), w.job.id);
+    assert.equal(w.rex.read().blocks[block]?.window, w.caller.windowId);
+    w.untouched();
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("Pi: Enter can focus a restored tab in another session without inheriting the panel's scope", async (t) => {
+  const { rex, env, parent, untouched } = await moved(t, true, false);
+  rex.update((world) => {
+    world.force = [{ prefix: ["focus"], code: 0, stdout: "" }];
+  });
+  const panel = `
+    process.stdin.isTTY = process.stdout.isTTY = true;
+    let selected = false;
+    process.stdout.write = text => {
+      if (!selected && text.includes('工作区') && text.includes('first')) {
+        selected = true;
+        setImmediate(() => process.stdin.emit('data', '\\x1b[B\\r'));
+      }
+      return true;
+    };
+    `;
+  writeFileSync(join(rex.dir, "panel.mjs"), panel);
+  await promisify(execFile)(
+    process.execPath,
+    ["--import", "./panel.mjs", DIST_CLI, "view", "--session", parent.sessionId, "--all"],
+    { env, cwd: rex.dir, timeout: 15000 },
+  );
+  const focus = rex.calls().find((call) => call.args[0] === "focus");
+  assert.ok(focus);
+  assert.equal(rex.read().blocks[focus.args.at(-1)!]?.session, parent.sessionId);
+  assert.deepEqual(focus.env, { REX_BLOCK: null, REX_SESSION: null });
+  untouched();
+});
+
+test("Pi: Enter reports the missing directory without claiming it tried to send a prompt", async (t) => {
+  const w = await closed(t);
+  renameSync(w.job.workdir, `${w.job.workdir}.gone`);
+  await assert.rejects(openJobPane(paneContext(w), w.job.id), (error: Error) => {
+    assert.match(error.message, /working directory/);
+    assert.doesNotMatch(error.message, /prompt was not sent/);
+    return true;
+  });
+});
+
+test("Pi: overlapping sends to an already open pane still both arrive", async (t) => {
+  const w = await closed(t);
+  const block = JSON.parse(await w.send("open")).block_id;
+  await w.cli("wait", w.job.id, "--timeout", "5s");
+  const ctx = paneContext(w);
+  const sent = await Promise.all([followUp(ctx, w.job.id, "one"), followUp(ctx, w.job.id, "two")]);
+  assert.deepEqual(
+    sent.map((job) => job.block_id),
+    [block, block],
+  );
+  await w.cli("wait", w.job.id, "--timeout", "5s");
+  const history = readFileSync(w.file, "utf8");
+  for (const text of ["one", "two"]) assert.equal(history.split(`"content":"${text}"`).length, 2);
 });

@@ -9,7 +9,7 @@ import type { JobReader } from "./sources.ts";
 
 /** What the panel may do outside itself. It never answers, approves, sends or cancels. */
 export interface Actions {
-  focus(block: string): Promise<boolean>;
+  focus(block: string, acrossSessions?: boolean): Promise<boolean>;
   reopen?(id: string): Promise<string>;
   /** Null once it is open, else why it is not. */
   open(target: string): Promise<string | null>;
@@ -237,7 +237,7 @@ export async function printOnce(deps: OnceDeps, s: Omit<Screen, "height">): Prom
 async function jump(actions: Actions, effect: Extract<Effect, { kind: "focus" | "reopen" }>, signal: AbortSignal) {
   try {
     const block = effect.kind === "focus" ? effect.block : await actions.reopen?.(effect.id);
-    if (block && !signal.aborted && (await actions.focus(block))) return null;
+    if (block && !signal.aborted && (await actions.focus(block, effect.kind === "reopen"))) return null;
     return "跳不过去：这个窗格已经不在了";
   } catch (error) {
     return `无法重开：${singleLine(error instanceof Error ? error.message : String(error))}`;

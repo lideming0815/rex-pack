@@ -110,7 +110,7 @@ Some patches carry more than one kind, because the commit that made them did; th
 | `src/providers/registry.ts` | full-access, agy-acp |
 | `src/providers/tool-summary.ts` | turn-cards |
 | `src/prune.ts` | operations |
-| `src/rex.ts` | reply-report, pane-names |
+| `src/rex.ts` | reply-report, pane-names, pi-reopen |
 | `src/stack/cleanup.ts` | operations |
 | `src/stack/ops.ts` | operations |
 | `src/stack/types.ts` | operations |
