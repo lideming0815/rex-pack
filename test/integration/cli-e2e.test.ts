@@ -217,6 +217,23 @@ test("checkout tabs: a background tab leaves the parent intact and has a separat
   assert.ok(splits[0]!.args.includes("--focus=false"));
 });
 
+test("checkout tabs: linked worktrees that share a folder name get tabs named for their branches", async (t) => {
+  const w = await checkoutWorld(t);
+  const add = (name: string, ...args: string[]) => {
+    const path = join(w.root, name, "repo");
+    w.git("worktree", "add", "-q", path, ...args);
+    return path;
+  };
+  await w.launch("p");
+  await w.launch("p", "-d", add("a", "-b", "codex/12-first"));
+  await w.launch("p", "-d", add("b", "-b", "13-second"));
+  await w.launch("p", "-d", add("c", "--detach"));
+  assert.deepEqual(
+    w.tabs().map((c) => JSON.parse(c.stdin!).window_label),
+    ["repo", "12-first", "13-second", w.git("rev-parse", "--short", "HEAD")],
+  );
+});
+
 test("checkout tabs: a failed probe or lost window reply never falls through to a split or retry", async (t) => {
   const w = await checkoutWorld(t);
   for (const verb of ["describe", "call"]) {

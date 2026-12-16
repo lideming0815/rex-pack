@@ -1,6 +1,7 @@
 import type { Ctx, LaunchSpec, ResumeRun } from "./lifecycle.ts";
 import { PaneNotOpened } from "./rex.ts";
 import type { Job } from "./store.ts";
+import { gitBranch } from "./sys/process.ts";
 import { singleLine, truncateWidth } from "./ui/format.ts";
 import { locateCheckout } from "./worktrees.ts";
 
@@ -9,11 +10,17 @@ export type Placement = Pick<LaunchSpec, "anchor" | "split" | "checkout">;
 const dedicated = (job: Job) => job.worker_session && !job.worker_parent;
 const parentOf = (job: Job) => job.worker_parent ?? job.parent_block;
 
+/** Linked worktrees often share the repository's folder name, so their branch says which one it is. */
+function tabLabel({ root, main, name }: ReturnType<typeof locateCheckout>): string {
+  const branch = root === main ? null : gitBranch(root)?.split("/").pop();
+  return truncateWidth(singleLine(branch || name), 80) || "Workers";
+}
+
 /** Rex chooses the session first. Only then look for a worker tab, still under the layout lock. */
 export function checkoutLayout(ctx: Ctx, job: Job, run?: ResumeRun): Pick<Placement, "checkout"> {
   if (!ctx.config.layout?.checkoutTabs || dedicated(job)) return {};
-  const { root, name } = locateCheckout(job.workdir);
-  const label = truncateWidth(singleLine(name), 80) || "Workers";
+  const checkout = locateCheckout(job.workdir);
+  const { root } = checkout;
   const check = () => {
     if (run?.ended()) throw new PaneNotOpened(run.endedReason());
   };
@@ -24,7 +31,7 @@ export function checkoutLayout(ctx: Ctx, job: Job, run?: ResumeRun): Pick<Placem
     check();
     return target;
   };
-  return { checkout: { label, anchor, check } };
+  return { checkout: { label: tabLabel(checkout), anchor, check } };
 }
 
 async function checkoutAnchor(ctx: Ctx, job: Job, root: string, sid: string, signal?: AbortSignal) {
